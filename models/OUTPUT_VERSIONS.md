@@ -25,7 +25,9 @@ models are in the table's order.
 - **Outputs:** on the CPU, in the 14 cases of the check (worker image, linux/amd64), the
   windows and labels are the same. Most scores change, by at most 8.4e-4 on the 3 real
   recordings (3,969 windows) and at most 4.7e-6 on the 11 made files. No window's top
-  label changes. Silence gives the same scores.
+  label changes. Silence gives the same scores. On a T4 GPU worker, on the 3 AGCA1
+  9-hour recordings (8,100 windows, top 5 scores each), the top 5 labels of each window
+  are the same, and the scores change by at most 1.0e-3. No window's top label changes.
 - **Old outputs:** version 2 scores differ from version 3 scores by the amounts above.
 
 ## model:owl/v4 version 2
