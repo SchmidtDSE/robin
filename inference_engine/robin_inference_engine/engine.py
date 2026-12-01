@@ -52,7 +52,11 @@ from robin_inference_engine.construct_model import construct_head, construct_mod
 from robin_inference_engine.coverage import CoverageBuilder, check_completion_evidence
 from robin_inference_engine.load_registry import load_registry
 from robin_inference_engine.recording_outputs import RecordingOutputs
-from robin_inference_engine.requested_outputs import embeddings_request, scores_request
+from robin_inference_engine.requested_outputs import (
+    embeddings_request,
+    get_staged_scores_request,
+    scores_request,
+)
 from robin_inference_engine.retention import get_label_rank, retain_scores
 from robin_inference_engine.validate_request import refuse_invalid_request
 from robin_inference_engine.verify_head_input import read_head_input
@@ -313,8 +317,7 @@ def _build_model(
         resources=work.resources,
         scratch_dir=scratch_dir,
         emit_embeddings=embeddings_request(work) is not None,
-        # A detections request always has a scores request beside it.
-        emit_scores=scores_request(work) is not None,
+        emit_scores=get_staged_scores_request(work) is not None,
         log=context.log,
     )
     if isinstance(card, HeadCard):
@@ -396,16 +399,18 @@ class _RecordingProcessor:
         self._recipe = recipe
         self._prefetcher = prefetcher
         self._outputs = RecordingOutputs(work, recipe=recipe, registry=registry, staging=staging)
+        self._staged_scores = get_staged_scores_request(work)
         self._boundary = AcceptanceBoundary(
             geometry=recipe.audio.geometry,
             card=work.model.card,
             recordings=work.recordings,
             registry=registry,
-            scores=scores_request(work),
+            scores=self._staged_scores,
             expect_embeddings=embeddings_request(work) is not None,
         )
-        self._coverage = CoverageBuilder(work.recordings)
-        self._requested = scores_request(work)
+        self._coverage = CoverageBuilder(
+            work.recordings, count_score_rows=scores_request(work) is not None
+        )
         # `top_k` needs each label's rank. It is computed once for the work.
         self._label_rank = get_label_rank(registry) if registry is not None else None
         self._records: list[ArtifactRecord] = []
@@ -435,7 +440,7 @@ class _RecordingProcessor:
             registry_fingerprint=self._outputs.registry_fingerprint,
             window_geometry=self._recipe.audio.geometry,
             resolved_detection_policy=detections.policy if detections is not None else None,
-            resolved_scores_request=self._requested,
+            resolved_scores_request=scores_request(work),
             artifacts=tuple(self._records),
             coverage=self._coverage.build(),
             failed=tuple(self._failed),
@@ -458,10 +463,11 @@ class _RecordingProcessor:
             with _report_local_write_errors(recording):
                 window_files = self._run_model(position, recording, model_input, seconds)
                 detections = self._stage_detections(window_files.files, seconds)
+                to_publish = self._outputs.drop_unpublished_scores(window_files.files)
             self._end_coverage(
                 recording, window_files.accepted_windows, detections, fetched.checksum
             )
-            self._records += self._publish_files((*window_files.files, *detections), seconds)
+            self._records += self._publish_files((*to_publish, *detections), seconds)
         self._log_recording(recording, window_files.accepted_windows, seconds)
 
     def _take_input(
@@ -574,9 +580,9 @@ class _RecordingProcessor:
             accepted = 0
             for window in _iterate_adapter_windows(windows, recording, seconds):
                 kept = self._boundary.accept(window)
-                if self._requested is not None:
+                if self._staged_scores is not None:
                     scores, indices = retain_scores(
-                        kept.scores, kept.score_indices, self._requested, self._label_rank
+                        kept.scores, kept.score_indices, self._staged_scores, self._label_rank
                     )
                     kept = replace(kept, scores=scores, score_indices=indices)
                 self._coverage.count_window(kept)

@@ -29,6 +29,7 @@ from robin_inference_engine.detections import registry_table, write_detections
 from robin_inference_engine.requested_outputs import (
     detections_request,
     embeddings_request,
+    get_staged_scores_request,
     scores_request,
 )
 
@@ -54,7 +55,8 @@ class RecordingOutputs:
         self._card = work.model.card
         self._recipe = recipe
         self._staging = staging
-        self._scores = scores_request(work)
+        self._scores = get_staged_scores_request(work)
+        self._publishes_scores = scores_request(work) is not None
         self._embeddings = embeddings_request(work)
         self.registry_uri = work.model.files[REGISTRY_ROLE].uri if registry is not None else None
         self.registry_fingerprint = registry.fingerprint if registry is not None else None
@@ -64,10 +66,8 @@ class RecordingOutputs:
         )
         self._registry_table: pa.Table | None = None
         if self.detections is not None:
-            if registry is None or self._scores is None:
-                raise RuntimeError(
-                    "detections were requested without a registry or the scores they select from"
-                )
+            if registry is None:
+                raise RuntimeError("detections were requested without a registry to name them")
             self._registry_table = registry_table(registry)
 
     def open_window_writers(self, position: int, recording: RecordingRef) -> "_WindowWriters":
@@ -105,6 +105,20 @@ class RecordingOutputs:
             metadata=self._detections_header(scores),
             temporary=folder,
         )
+
+    def drop_unpublished_scores(
+        self, staged: tuple[StagedArtifact, ...]
+    ) -> tuple[StagedArtifact, ...]:
+        """Return the staged files to publish.
+
+        When the work asked for no scores, the staged scores file was only the source of
+        the detections. This deletes it and returns the other files.
+        """
+        if self._publishes_scores:
+            return staged
+        for scores in (one for one in staged if one.kind == "scores"):
+            scores.path.unlink()
+        return tuple(one for one in staged if one.kind != "scores")
 
     def _create_scores_writer(self, folder: Path, recording: RecordingRef) -> ScoresWriter:
         return ScoresWriter(

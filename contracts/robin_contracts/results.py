@@ -148,16 +148,6 @@ class RecordingCoverage(BaseModel, frozen=True, extra="forbid"):
             )
         return self
 
-    @model_validator(mode="after")
-    def _validate_detection_row_count(self) -> "RecordingCoverage":
-        # Every detection is one of the recording's score rows.
-        if self.detection_rows > self.score_rows:
-            raise ValueError(
-                f"recording {self._name()}: {self.detection_rows} detection rows from "
-                f"{self.score_rows} score rows"
-            )
-        return self
-
 
 class FailureReport(BaseModel, frozen=True, extra="forbid"):
     """Why something failed: a stable code, the stage that raised it, and the window, if known.

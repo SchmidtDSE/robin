@@ -61,8 +61,6 @@ def _check_output_requests(
     kinds = [output.kind for output in outputs]
     if len(set(kinds)) != len(kinds):
         raise ValueError("each output kind can be requested at most once")
-    if "detections" in kinds and "scores" not in kinds:
-        raise ValueError("a detections request needs a scores request beside it")
     return outputs
 
 

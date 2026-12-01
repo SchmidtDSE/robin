@@ -10,7 +10,9 @@ in [the profile](profile.md).
   and then runs the recordings one after another. For each recording, it fetches the
   audio, takes the model's windows one at a time, checks each window, keeps the scores
   that the request asks for, and writes them. Then it makes the detections and
-  publishes the recording's files.
+  publishes the recording's files. When the request asks for detections without
+  scores, the engine keeps the scores the detections need, makes the detections, and
+  does not publish the scores.
 - An **adapter** knows one model. The engine calls only its `run`, which takes a
   recording and returns the recording's windows in order. The engine does not know how
   the adapter reads audio or calls its network.

@@ -103,7 +103,7 @@ def _problems(
     yield _find_registry_mismatch(model, card)
     yield _find_undeclared_settings(settings, card)
     yield _find_stalled_overlap(settings, card)
-    if _requested(outputs, ScoresRequest) is not None:
+    if _asks_for_scores(outputs):
         yield _find_unavailable_scores(card)
     yield _find_floor_outside_domain(outputs)
     yield _find_undeclared_storage_width(outputs, card)
@@ -111,6 +111,11 @@ def _problems(
 
 def _requested(outputs: Sequence[OutputRequest], kind: type[_Request]) -> _Request | None:
     return next((one for one in outputs if isinstance(one, kind)), None)
+
+
+def _asks_for_scores(outputs: Sequence[OutputRequest]) -> bool:
+    # Detections are selected from scores, so a detections request needs them too.
+    return any(isinstance(one, (ScoresRequest, DetectionsRequest)) for one in outputs)
 
 
 def _card_id(card: ModelCard | HeadCard) -> str:
@@ -169,11 +174,11 @@ def _find_forbidden_embeddings(
 def _find_unlabelled_scores(
     model: PinnedModel, outputs: Sequence[OutputRequest]
 ) -> RequestProblem | None:
-    if _requested(outputs, ScoresRequest) is None or REGISTRY_ROLE in model.files:
+    if not _asks_for_scores(outputs) or REGISTRY_ROLE in model.files:
         return None
     return RequestProblem(
         REGISTRY_REQUIRED,
-        f"scores were requested but the work pins no {REGISTRY_ROLE!r} file, so "
+        f"scores or detections were requested but the work pins no {REGISTRY_ROLE!r} file, so "
         f"nothing gives the model's output positions a meaning",
     )
 
@@ -234,8 +239,8 @@ def _find_unavailable_scores(card: ModelCard | HeadCard) -> RequestProblem | Non
         return None
     return RequestProblem(
         SCORES_NOT_EMITTED,
-        f"scores were requested but card {_card_id(card)} declares score_domain "
-        f"null, so the model emits none",
+        f"scores or detections were requested but card {_card_id(card)} declares "
+        f"score_domain null, so the model emits none",
     )
 
 
@@ -251,8 +256,8 @@ def _declared_floors(outputs: Sequence[OutputRequest]) -> Iterator[tuple[str, fl
 def _find_floor_outside_domain(
     outputs: Sequence[OutputRequest],
 ) -> RequestProblem | None:
-    # A floor exists only beside a scores request, whose card was checked to emit
-    # scores, so the score range bounds it.
+    # A floor exists only in a scores or detections request, whose card was checked to
+    # emit scores, so the score range bounds it.
     low, high = SCORE_RANGE
     for source, floor in _declared_floors(outputs):
         if floor is not None and not low <= floor <= high:

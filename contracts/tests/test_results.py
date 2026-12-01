@@ -278,14 +278,6 @@ def test_detection_rows_are_required():
         RecordingCoverage(**fields)
 
 
-def test_detection_rows_never_exceed_score_rows():
-    # Every detection is one of the recording's score rows.
-    assert build_coverage(score_rows=3, detection_rows=3).detection_rows == 3
-
-    with pytest.raises(ValidationError, match=re.escape("('soundhub', '42')")):
-        build_coverage(score_rows=3, detection_rows=4)
-
-
 def test_embedding_rows_never_exceed_completed_windows():
     assert build_coverage(windows_completed=2, embedding_rows=2).embedding_rows == 2
 

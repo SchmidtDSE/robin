@@ -43,6 +43,7 @@ from robin_contracts.output_contracts import (
     EmbeddingsRequest,
     ScoresRequest,
     ThresholdPolicy,
+    TopKPolicy,
 )
 from robin_contracts.ports.storage import ArtifactWriter, FileProvider
 from robin_contracts.protocols import ModelContext
@@ -1028,6 +1029,97 @@ def test_a_detections_header_names_the_scores_file_it_was_selected_from(taxa_rig
     # The retention keys describe the scores the rows were ranked among.
     assert stored["robin.score_retention"] == "full"
     assert stored["robin.registry_fingerprint"] == result.registry_fingerprint
+
+
+def test_detections_alone_publish_no_scores_file(taxa_rig):
+    rig = taxa_rig
+    work = rig.work(recordings=2, outputs=(detections_request(),))
+    model = rig.model(
+        [
+            [taxa_window(0.0, 0.9, 0.6, 0.7), taxa_window(3.0, 0.1, 0.2, 0.5)],
+            [taxa_window(0.0, 0.1, 0.2, 0.3)],
+        ]
+    )
+
+    result = success_of(rig, rig.run(work, model), work)
+
+    assert [(one.kind, one.value) for one in result.artifacts] == [("detections", "0")]
+    assert {path.split("/")[0] for path in published_files(rig)} == {"detections"}
+    assert result.resolved_scores_request is None
+    assert result.coverage[0].score_rows == 0
+    assert result.coverage[0].detection_rows == 4
+    # Recording 1 selects nothing: it is covered, with no file of either kind.
+    assert result.coverage[1].windows_completed == 1
+    assert result.coverage[1].detection_rows == 0
+
+
+# Boundary values: a tie at the top-k cutoff, a score exactly at the floor, and zeros.
+EQUIVALENCE_WINDOWS = [
+    taxa_window(0.0, 0.9, 0.6, 0.6),
+    taxa_window(3.0, 0.5, 0.0, 0.3),
+    taxa_window(6.0, 0.0, 0.0, 0.0),
+]
+COMPARED_COLUMNS = ("window_start_s", "window_end_s", "label", "score", "rank")
+
+
+def get_detection_rows(rig: Rig, outputs: tuple) -> list[tuple]:
+    work = rig.work(outputs=outputs)
+    result = success_of(rig, rig.run(work, rig.model([EQUIVALENCE_WINDOWS])), work)
+    rows = rows_of(rig, artifact(result, "detections"))
+    return [tuple(row[name] for name in COMPARED_COLUMNS) for row in rows]
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [ThresholdPolicy(min_score=0.5), TopKPolicy(k=2, min_score=0.5), TopKPolicy(k=2)],
+    ids=["threshold", "top_k_with_floor", "top_k_without_floor"],
+)
+def test_detections_alone_select_the_rows_they_select_beside_full_scores(tmp_path, policy):
+    card = build_card(taxa_registry_digest=registry_digest(TAXA_CSV))
+    alone = Rig(tmp_path / "alone", card=card, registry_csv=TAXA_CSV)
+    beside = Rig(tmp_path / "beside", card=card, registry_csv=TAXA_CSV)
+
+    rows = get_detection_rows(alone, (detections_request(policy),))
+
+    assert rows == get_detection_rows(beside, (scores_request(), detections_request(policy)))
+
+
+def test_detections_with_embeddings_publish_both_and_no_scores(taxa_rig):
+    rig = taxa_rig
+    work = rig.work(outputs=(embeddings_request(), detections_request()))
+    embedding = np.full(DIM, 1.0, dtype=np.float32)
+    windows = [
+        taxa_window(0.0, 0.9, 0.1, 0.1, embedding=embedding),
+        taxa_window(3.0, 0.1, 0.1, 0.1, embedding=embedding),
+    ]
+
+    result = success_of(rig, rig.run(work, rig.model([windows])), work)
+
+    assert [one.kind for one in result.artifacts] == ["embeddings", "detections"]
+    assert result.coverage[0].embedding_rows == 2
+    assert result.coverage[0].score_rows == 0
+
+
+def test_a_detections_alone_header_describes_the_scores_ranked_among(taxa_rig):
+    rig = taxa_rig
+    work = rig.work(outputs=(detections_request(),))
+
+    result = success_of(rig, rig.run(work, rig.model([[taxa_window(0.0, 0.9, 0.1, 0.1)]])), work)
+
+    stored = decode_metadata(pq.read_schema(published(rig, artifact(result, "detections"))).metadata)
+    assert stored["robin.score_retention"] == "thresholded"
+    (source,) = json.loads(stored["robin.source_artifacts"])
+    assert source["contract_id"] == "robin.scores.parquet/1"
+    assert source["checksum"].startswith("sha256:")
+
+
+def test_the_model_is_asked_for_scores_when_the_work_asks_only_for_detections(taxa_rig):
+    rig = taxa_rig
+    work = rig.work(outputs=(detections_request(),))
+
+    success_of(rig, rig.run(work, rig.model([[taxa_window(0.0, 0.9, 0.1, 0.1)]])), work)
+
+    assert rig.contexts[0].emit_scores is True
 
 
 def test_a_recording_with_no_windows_has_no_detections(tmp_path):

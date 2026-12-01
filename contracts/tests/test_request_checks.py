@@ -188,5 +188,21 @@ def test_a_valid_head_request_has_no_problem():
     assert problem(HEAD, head_input(settings={"window_overlap": 1.5})) is None
 
 
+def test_detections_alone_without_a_registry_are_refused():
+    found = problem(
+        pinned(build_card(), files={"weights": WEIGHTS}), outputs=(detections(0.5),)
+    )
+
+    assert found.code == request_checks.REGISTRY_REQUIRED
+
+
+def test_detections_alone_from_a_card_with_no_scores_are_refused():
+    card = build_card(score_domain=None, taxa_registry_digest=None)
+
+    found = problem(pinned(card), outputs=(detections(0.5),))
+
+    assert found.code == request_checks.SCORES_NOT_EMITTED
+
+
 def test_the_score_range_is_zero_to_one():
     assert request_checks.SCORE_RANGE == (0.0, 1.0)

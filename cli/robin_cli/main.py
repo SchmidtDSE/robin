@@ -423,6 +423,8 @@ A configuration file is YAML with these fields:
               kind: detections, contract_id: robin.detections.parquet/1, and a
                 policy: {kind: threshold, min_score: X} or {kind: top_k, k: N},
                 where top_k can also take min_score
+            A detections request can be the only output. Robin then makes the
+            scores the detections are selected from, and does not publish them.
 
 Example configuration:
 
@@ -435,6 +437,16 @@ Example configuration:
       retention: top_k
       top_k: 5
       min_score: 0.0
+
+Detections alone:
+
+  model: owl/v4
+  input:
+    kind: audio
+  outputs:
+    - kind: detections
+      contract_id: robin.detections.parquet/1
+      policy: {kind: threshold, min_score: 0.1}
 """
 
 

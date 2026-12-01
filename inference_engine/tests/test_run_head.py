@@ -628,6 +628,16 @@ def detection_ids(result: InferenceCompleted) -> set[str]:
     return ids
 
 
+def test_a_head_publishes_detections_alone(rig):
+    work = rig.work(outputs=(detections_request(),))
+
+    result = rig.run(work)
+
+    assert isinstance(result, InferenceCompleted), result
+    assert {record.kind for record in result.artifacts} == {"detections"}
+    assert result.resolved_scores_request is None
+
+
 def test_two_heads_over_one_input_give_different_detections(rig, tmp_path):
     first = rig.run(full_head_work(rig))
     other = build_head(model_name="other-head")

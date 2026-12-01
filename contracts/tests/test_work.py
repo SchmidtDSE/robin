@@ -151,16 +151,8 @@ def test_outputs_must_be_non_empty_and_must_not_repeat_a_kind():
         build_work(outputs=(build_scores(), build_scores()))
 
 
-def test_detections_without_scores_is_refused():
-    detections = DetectionsRequest(
-        contract_id="robin.detections.parquet/1",
-        policy=ThresholdPolicy(min_score=0.1),
-    )
-
-    with pytest.raises(ValidationError):
-        build_work(outputs=(detections,))
-
-    assert len(build_work(outputs=(build_scores(), detections)).outputs) == 2
+def test_detections_alone_are_accepted():
+    assert build_work(outputs=(DETECTIONS,)).outputs == (DETECTIONS,)
 
 
 DETECTIONS = DetectionsRequest(
@@ -170,7 +162,6 @@ DETECTIONS = DetectionsRequest(
 OUTPUT_LIST_PROBLEMS = {
     "at least one output must be requested": (),
     "each output kind can be requested at most once": (build_scores(), build_scores()),
-    "a detections request needs a scores request beside it": (DETECTIONS,),
 }
 
 

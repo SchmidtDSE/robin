@@ -17,12 +17,16 @@ class CoverageBuilder:
     """Accumulates one coverage row per recording, from the windows that were accepted.
 
     It takes the accepted window rather than the adapter's, so what it counts is what
-    the acceptance boundary let through. A recording's row is built when the recording
-    ends. It is fixed from then on, unless the recording fails later and its row is
-    discarded.
+    the acceptance boundary let through. With `count_score_rows=False` it counts no
+    score rows, for a work that publishes no scores. A recording's row is built when
+    the recording ends. It is fixed from then on, unless the recording fails later and
+    its row is discarded.
     """
 
-    def __init__(self, recordings: Sequence[RecordingRef]) -> None:
+    def __init__(
+        self, recordings: Sequence[RecordingRef], *, count_score_rows: bool = True
+    ) -> None:
+        self._count_score_rows = count_score_rows
         self._recordings = tuple(recordings)
         self._begun: set[int] = set()
         self._rows: dict[int, RecordingCoverage] = {}
@@ -58,7 +62,8 @@ class CoverageBuilder:
         if self._open_recording is None:
             raise RuntimeError("no recording is open, so no window can be counted")
         self._windows_completed += 1
-        self._score_rows += len(window.scores)
+        if self._count_score_rows:
+            self._score_rows += len(window.scores)
         if window.embedding is not None:
             self._embedding_rows += 1
         if self._first_start is None:

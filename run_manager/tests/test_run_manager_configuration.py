@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from robin_contracts.cards import card_digest, model_ref
+from robin_contracts.output_contracts import DetectionsRequest, ThresholdPolicy
 from robin_contracts.work import AudioInput, InferenceWork, PinnedModel, RecordingRef
 from robin_run_manager.configuration import (
     Configuration,
@@ -121,18 +122,26 @@ HEADER = "model: owl/v4\ninput: {kind: audio}\n"
 SCORES = "  - {kind: scores, contract_id: robin.scores.parquet/1, retention: full}\n"
 
 
+DETECTIONS = (
+    "  - kind: detections\n"
+    "    contract_id: robin.detections.parquet/1\n"
+    "    policy: {kind: threshold, min_score: 0.5}\n"
+)
+
+
+def test_a_detections_only_file_is_read(tmp_path):
+    file = read_configuration(write(tmp_path, HEADER + "outputs:\n" + DETECTIONS))
+
+    (output,) = file.outputs
+    assert isinstance(output, DetectionsRequest)
+    assert output.policy == ThresholdPolicy(min_score=0.5)
+
+
 @pytest.mark.parametrize(
     "text",
     [
         pytest.param(HEADER + "outputs: []\n", id="no_outputs"),
         pytest.param(HEADER + "outputs:\n" + SCORES + SCORES, id="a_repeated_kind"),
-        pytest.param(
-            HEADER + "outputs:\n"
-            "  - kind: detections\n"
-            "    contract_id: robin.detections.parquet/1\n"
-            "    policy: {kind: threshold, min_score: 0.5}\n",
-            id="detections_without_scores",
-        ),
         pytest.param(
             HEADER + "settings: {window_overlap: .nan}\noutputs:\n" + SCORES, id="a_nan_setting"
         ),
