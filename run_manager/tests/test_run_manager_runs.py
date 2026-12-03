@@ -4,6 +4,7 @@ import base64
 import json
 from datetime import datetime, timedelta, timezone
 
+import psycopg
 import pytest
 
 from robin_contracts.tasks import ModelOutputVersion
@@ -228,7 +229,18 @@ def test_show_run_gives_the_counts_the_provenance_and_the_settings(registered):
     assert shown["skip_counts"] == {"already_covered": 1}
     assert shown["failures"] == {"preparation": None, "by_code": [], "truncated": False}
     assert (shown["cancelled_at"], shown["cancelled_by"]) == (None, None)
-    assert (shown["withdrawn_at"], shown["withdrawn_by"]) == (None, None)
+    assert (shown["withdrawn_at"], shown["withdrawn_by"], shown["withdrawn_reason"]) == (
+        None, None, None
+    )
+
+
+def test_the_schema_refuses_a_reason_on_a_run_not_withdrawn(registered):
+    run_id = add_finished_run(registered, ["a"])
+    with pytest.raises(psycopg.errors.CheckViolation):
+        with transaction(registered) as connection:
+            connection.execute(
+                "UPDATE runs SET withdrawn_reason = 'x' WHERE run_id = %s", (run_id,)
+            )
 
 
 def test_show_run_reads_its_counts_in_one_snapshot(registered, monkeypatch):

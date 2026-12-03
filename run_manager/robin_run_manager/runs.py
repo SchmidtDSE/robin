@@ -27,6 +27,7 @@ FAILURE_CODE_LIMIT = 20
 _RUN_COLUMNS = """
 SELECT r.run_id, r.state, r.submitted_by, r.created_at, r.preparation_failure,
     r.cancelled_at, r.cancelled_by, r.withdrawn_at, r.withdrawn_by,
+    r.withdrawn_reason,
     i.configuration_digest, i.output_versions, i.provenance,
     (SELECT coalesce(json_object_agg(state, n), '{}') FROM (
         SELECT state, count(*) AS n FROM tasks t WHERE t.run_id = r.run_id GROUP BY state
@@ -125,6 +126,7 @@ def show_run(database: Database, run_id: str) -> dict:
         "cancelled_by": row["cancelled_by"],
         "withdrawn_at": _format_time(row["withdrawn_at"]),
         "withdrawn_by": row["withdrawn_by"],
+        "withdrawn_reason": row["withdrawn_reason"],
         "task_counts": row["task_counts"],
         "recording_counts": row["recording_counts"],
         "skip_counts": row["skip_counts"],

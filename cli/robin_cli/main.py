@@ -603,7 +603,8 @@ output versions, its provenance (where its recording list came from), the comput
 and storage settings that it keeps from submit, its task and recording counts by
 state, its skip counts by reason, and its failures: why preparation failed, and
 the failed recordings counted by the scope and code of their failure, most first
-(at most 20; "truncated" says if there are more).
+(at most 20; "truncated" says if there are more). A withdrawn run also shows who
+withdrew it, when, and why.
 
 {RUN_STATUSES}
 Example:
