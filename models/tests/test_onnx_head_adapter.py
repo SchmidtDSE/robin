@@ -420,11 +420,27 @@ def test_each_row_is_one_window_scoring_every_label_in_registry_order(runtime, t
     assert not np.array_equal(windows[0].scores, windows[1].scores)
 
 
-@pytest.mark.parametrize("value", [-0.5, 1.5, 37.0], ids=repr)
+@pytest.mark.parametrize("value", [-0.5, 1.0000002384185791, 37.0], ids=repr)
 def test_the_graphs_output_is_the_score_unchanged(runtime, tmp_path, value):
     runtime.output = lambda batch: np.full((len(batch), len(LABELS)), value, dtype=np.float32)
     windows = run(built(runtime, tmp_path), embeddings(2))
     assert {score for window in windows for score in window.scores.tolist()} == {value}
+
+
+ONE_STEP_ABOVE_ONE = float(np.nextafter(np.float32(1), np.float32(2)))
+
+
+def test_a_score_one_float32_step_above_one_becomes_one(runtime, tmp_path):
+    def output(batch):
+        scores = np.full((len(batch), len(LABELS)), 0.5, dtype=np.float32)
+        scores[0, 0] = ONE_STEP_ABOVE_ONE
+        return scores
+
+    runtime.output = output
+    windows = run(built(runtime, tmp_path), embeddings(2))
+    assert windows[0].scores.tolist()[0] == 1.0
+    assert windows[0].scores.dtype == np.float32
+    assert {s for w in windows for s in w.scores.tolist()[1:]} == {0.5}
 
 
 @pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf], ids=["nan", "inf", "minus_inf"])
@@ -560,7 +576,9 @@ def write_embeddings(path: Path, recording: RecordingRef, values: np.ndarray) ->
         writer.close()
 
 
-def test_a_head_work_runs_through_the_engine_to_scores_and_detections(runtime, tmp_path):
+def run_head_work(tmp_path) -> tuple[InferenceCompleted, Path, dict, dict]:
+    """Run a head work on two recordings' embeddings through the engine. Returns the
+    result, the published root, each recording's vectors, and its scores checksum."""
     vectors = {name: embeddings(3, offset=offset).values for name, offset in [("a", 0), ("b", 9)]}
     recordings = []
     for name, values in vectors.items():
@@ -595,14 +613,23 @@ def test_a_head_work_runs_through_the_engine_to_scores_and_detections(runtime, t
     )
     assert isinstance(result, InferenceCompleted), result
     assert result.failed == (), result.failed
-    assert [len(call.values) for call in runtime.calls] == [2, 1, 2, 1]
     checksums = {
         record.value: record.checksum for record in result.artifacts if record.kind == "scores"
     }
+    return result, root, vectors, checksums
+
+
+def read_published_scores(root: Path, name: str, checksum: str) -> list[dict]:
+    path = root / artifact_path("scores", "test", name)
+    with read_scores(path, expected_checksum=checksum) as stream:
+        return pa.Table.from_batches(list(stream.batches)).to_pylist()
+
+
+def test_a_head_work_runs_through_the_engine_to_scores_and_detections(runtime, tmp_path):
+    result, root, vectors, checksums = run_head_work(tmp_path)
+    assert [len(call.values) for call in runtime.calls] == [2, 1, 2, 1]
     for name, values in vectors.items():
-        path = root / artifact_path("scores", "test", name)
-        with read_scores(path, expected_checksum=checksums[name]) as stream:
-            scores = pa.Table.from_batches(list(stream.batches)).to_pylist()
+        scores = read_published_scores(root, name, checksums[name])
         assert len(scores) == 3 * len(LABELS)
         expected = default_scores(values)
         for score in scores:
@@ -613,3 +640,16 @@ def test_a_head_work_runs_through_the_engine_to_scores_and_detections(runtime, t
     assert detections
     for record in detections:
         assert pq.read_table(root / artifact_path("detections", "test", record.value)).num_rows
+
+
+def test_a_head_work_with_a_score_one_step_above_one_completes_with_1(runtime, tmp_path):
+    def output(batch):
+        scores = default_scores(batch)
+        scores[:, 0] = ONE_STEP_ABOVE_ONE
+        return scores
+
+    runtime.output = output
+    _, root, vectors, checksums = run_head_work(tmp_path)
+    for name in vectors:
+        scores = read_published_scores(root, name, checksums[name])
+        assert {s["score"] for s in scores if s["label"] == LABELS[0]} == {1.0}

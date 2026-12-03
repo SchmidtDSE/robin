@@ -28,6 +28,7 @@ with explain_a_missing_runtime(OWNER, "onnx-head", _RUNTIME_MODULES):
 RUNTIME = "onnx"
 PROVIDERS = ["CPUExecutionProvider"]
 FLOAT32 = "tensor(float)"
+_ONE_STEP_ABOVE_ONE = np.nextafter(np.float32(1), np.float32(2))
 
 
 class _Resources(Resources):
@@ -141,6 +142,7 @@ class OnnxHead:
             starts = embeddings.starts[first : first + len(batch)].tolist()
             ends = embeddings.ends[first : first + len(batch)].tolist()
             _refuse_scores_that_do_not_fit(scores, starts, self._labels)
+            scores = get_scores_within_one(scores)
             # Each row is in registry order; the engine copies it.
             for start, end, row in zip(starts, ends, scores, strict=True):
                 yield WindowOutput(start=start, end=end, scores=row)
@@ -151,6 +153,18 @@ class OnnxHead:
     def clean_up(self) -> None:
         """Release the session."""
         self._session = None
+
+
+def get_scores_within_one(scores: "np.ndarray") -> "np.ndarray":
+    """Return the scores with each score one float32 step above 1.0 set to 1.0.
+
+    onnxruntime's CPU Sigmoid on x86 can return the next float32 above 1.0. The engine
+    refuses a score above 1.0, so one such score would fail the recording. A larger
+    score is left for the engine to refuse.
+    """
+    return np.where(scores == _ONE_STEP_ABOVE_ONE, np.float32(1), scores).astype(
+        scores.dtype, copy=False
+    )
 
 
 def _refuse_scores_that_do_not_fit(
