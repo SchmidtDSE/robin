@@ -8,21 +8,31 @@ import pytest
 from robin_contracts.tasks import ModelOutputVersion
 from robin_run_manager.configuration import UnresolvedConfiguration
 from robin_run_manager import preparation
+from robin_adapters.storage.local.adapter import LocalTaskStorage
+from robin_adapters.storage.location import split_location
 from robin_run_manager.database import transaction
+from robin_run_manager.launch import reserve_tasks
+from robin_run_manager.outcomes import store_task_outcome
 from robin_run_manager.preparation import Prepared, get_runs_to_prepare, prepare_run
 from robin_run_manager.versions import RELEASE_OUTPUT_VERSIONS
 from run_fixtures import (
     OWL_VERSION,
     HEAD_CONFIGURATION,
     KUBERNETES_SETTINGS,
+    LOCAL_SETTINGS,
     OWL_CONFIGURATION,
     PERCH_CONFIGURATION,
+    add_finalizing_task,
     add_finished_run,
     add_output_file,
+    add_queued_tasks,
     cancel,
     get_outcomes,
+    get_local_profile,
     get_run_row,
+    get_task_setup,
     get_tasks,
+    hold_preparation,
     register_fixture_models,
     set_outcome,
     submit,
@@ -393,6 +403,69 @@ def test_a_head_waits_for_a_backbone_withdrawal_and_then_does_not_pin_its_files(
         worker.join(timeout=10)
 
     assert get_pins(registered, head) == {"a": ("skipped", "input_not_available", None)}
+
+
+def test_a_head_waits_for_the_withdrawal_of_a_backbone_with_a_pending_result(registered):
+    # The backbone can record its result while the head prepares. So the head must
+    # lock it now, or a withdrawal could miss the head's use of the new file.
+    backbone = add_finished_run(registered, ["a"], PERCH_CONFIGURATION, state="pending")
+    head = submit(registered, ["a"], HEAD_CONFIGURATION)
+    worker = threading.Thread(target=prepare, args=(registered, head))
+    try:
+        with transaction(registered) as connection:
+            connection.execute("SELECT 1 FROM runs WHERE run_id = %s FOR UPDATE", (backbone,))
+            worker.start()
+            wait_for_lock_wait(registered)
+    finally:
+        worker.join(timeout=10)
+
+    assert not worker.is_alive()
+
+
+def submit_head_with_storage(database, root):
+    """A head run of `a`, with the same setup as the runs of `add_queued_tasks` at `root`."""
+    settings = {**LOCAL_SETTINGS, "storage": {"kind": "local", "root": root}}
+    return submit(database, ["a"], HEAD_CONFIGURATION, execution_settings=settings)
+
+
+def run_without_waiting(database, head, call) -> None:
+    """Check that `call()` ends while a preparation of `head` holds its locks."""
+    worker = threading.Thread(target=call)
+    try:
+        with hold_preparation(database, head):
+            worker.start()
+            worker.join(timeout=5)
+            assert not worker.is_alive()
+    finally:
+        worker.join(timeout=10)
+
+
+def test_a_head_preparation_does_not_block_the_launch_of_its_backbone(registered, tmp_path):
+    root = str(tmp_path)
+    backbone, _ = add_queued_tasks(registered, ["a"], root=root, configuration=PERCH_CONFIGURATION)
+    head = submit_head_with_storage(registered, root)
+
+    run_without_waiting(registered, head, lambda: reserve_tasks(
+        registered, actor="ana", profile=get_local_profile(root), setup="local",
+        storage_kinds={"local"},
+    ))
+
+    assert get_tasks(registered, backbone)[0]["state"] == "submitting"
+
+
+def test_a_head_preparation_does_not_block_the_outcome_of_its_backbone(registered, tmp_path):
+    task_id, _ = add_finalizing_task(
+        registered, str(tmp_path), ["a"], configuration=PERCH_CONFIGURATION
+    )
+    head = submit_head_with_storage(registered, str(tmp_path))
+    stored = []
+
+    run_without_waiting(registered, head, lambda: stored.append(store_task_outcome(
+        registered, task_id, setup=get_task_setup(registered, task_id),
+        storage=LocalTaskStorage(), split_location=split_location,
+    )))
+
+    assert stored == ["recorded"]
 
 
 def test_no_backbone_result_is_skipped_as_input_not_available(registered):

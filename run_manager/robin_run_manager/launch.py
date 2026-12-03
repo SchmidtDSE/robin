@@ -522,7 +522,7 @@ def _reserve_task(connection: psycopg.Connection, task_id: UUID) -> bool:
     row = connection.execute(
         f"SELECT t.state, {_LAUNCHABLE_RUN} AS launchable "
         "FROM tasks t JOIN runs r USING (run_id) "
-        "WHERE t.task_id = %s FOR UPDATE OF t, r",
+        "WHERE t.task_id = %s FOR UPDATE OF t FOR NO KEY UPDATE OF r",
         (task_id,),
     ).fetchone()
     if row["state"] != "queued" or not row["launchable"]:

@@ -38,9 +38,11 @@ def withdraw_runs(
     reason = _parse_reason(reason)
     run_uuids = _parse_run_ids(run_ids)
     with transaction(database) as connection:
-        # The same lock that recording an outcome takes, so that no outcome is recorded
-        # after the checks below. Lock in order of run ID, so that two calls that share
-        # runs cannot deadlock.
+        # Use `FOR UPDATE`, not a weaker lock. It must conflict with the lock that
+        # recording an outcome takes (`FOR NO KEY UPDATE`), and with the lock that a head
+        # preparation takes on its backbone runs (`FOR KEY SHARE`). Then no outcome and
+        # no pin is added after the checks below. Lock in order of run ID, so that two
+        # calls that share runs cannot deadlock.
         rows = connection.execute(
             "SELECT run_id, state, withdrawn_at, withdrawn_by, withdrawn_reason FROM runs "
             "WHERE run_id = ANY(%s) ORDER BY run_id FOR UPDATE",

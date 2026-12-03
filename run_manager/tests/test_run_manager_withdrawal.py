@@ -4,6 +4,7 @@ import threading
 
 import pytest
 
+from robin_run_manager import outcomes
 from robin_run_manager.database import transaction
 from robin_run_manager.errors import (
     INVALID_REQUEST,
@@ -26,6 +27,8 @@ from run_fixtures import (
     get_outcomes,
     get_release,
     get_run_row,
+    get_tasks,
+    hold_preparation,
     register_fixture_models,
     set_outcome,
     submit,
@@ -272,13 +275,14 @@ def start_withdrawal(database, run_id, refusals) -> threading.Thread:
     return worker
 
 
-def test_withdrawal_locks_the_run_before_it_checks_for_work(registered):
+def test_withdrawal_waits_for_an_outcome_record_and_then_sees_it(registered):
     run_id = add_finished_run(registered, ["a"])
+    [task] = get_tasks(registered, run_id)
     refusals = []
     worker = None
     try:
         with transaction(registered) as connection:
-            connection.execute("SELECT 1 FROM runs WHERE run_id = %s FOR UPDATE", (run_id,))
+            outcomes._lock_task_to_store(connection, task["task_id"])
             worker = start_withdrawal(registered, run_id, refusals)
             wait_for_lock_wait(registered)
             # A late outcome, recorded while the run is locked: the withdrawal must see it.
@@ -297,23 +301,18 @@ def test_withdrawal_locks_the_run_before_it_checks_for_work(registered):
 def test_withdrawal_waits_for_a_head_preparation_and_then_sees_its_pin(registered):
     backbone = add_finished_run(registered, ["a"], PERCH_CONFIGURATION)
     file_id = add_output_file(registered, backbone, "a")
-    head = add_finished_run(registered, ["a"], HEAD_CONFIGURATION, state="pending")
+    head = submit(registered, ["a"], HEAD_CONFIGURATION)
     refusals = []
     worker = None
     try:
-        with transaction(registered) as connection:
-            # Hold the lock that a head preparation holds, and pin while the withdrawal waits.
-            connection.execute("SELECT 1 FROM runs WHERE run_id = %s FOR SHARE", (backbone,))
+        with hold_preparation(registered, head):
             worker = start_withdrawal(registered, backbone, refusals)
             wait_for_lock_wait(registered)
-            connection.execute(
-                "UPDATE recording_outcomes SET input_file_id = %s WHERE run_id = %s",
-                (file_id, head),
-            )
     finally:
         if worker is not None:
             worker.join(timeout=10)
 
     assert not worker.is_alive()
     assert refusals == [RUN_HAS_DEPENDENTS]
+    assert get_outcomes(registered, head)["a"]["input_file_id"] == file_id
     assert get_states(registered, backbone) == {"a": "covered"}

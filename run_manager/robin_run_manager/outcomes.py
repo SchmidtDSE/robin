@@ -334,7 +334,8 @@ def _lock_task_to_store(connection: psycopg.Connection, task_id: UUID) -> dict[s
     """
     return connection.execute(
         "SELECT t.state, t.outcome_recorded_at, t.run_id "
-        "FROM tasks t JOIN runs r USING (run_id) WHERE t.task_id = %s FOR UPDATE OF t, r",
+        "FROM tasks t JOIN runs r USING (run_id) WHERE t.task_id = %s "
+        "FOR UPDATE OF t FOR NO KEY UPDATE OF r",
         (task_id,),
     ).fetchone()
 

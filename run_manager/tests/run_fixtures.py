@@ -4,8 +4,9 @@ Robin has no operations yet that cancel or withdraw, so the tests write those ro
 Tests also write outcome rows here to set up a state without running a whole task.
 """
 
-from collections.abc import Callable
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
@@ -32,6 +33,7 @@ from robin_run_manager.database import Database, transaction
 from robin_run_manager.launch import get_setup_query_parameters, reserve_tasks, submit_reserved_task
 from robin_run_manager.models import register_model
 from robin_run_manager.outcomes import update_task_from_compute
+from robin_run_manager import preparation
 from robin_run_manager.preparation import prepare_run
 from robin_run_manager.compute_setups import SETUP_CLASSES
 from robin_run_manager.profile import Profile, ResolvedSettings
@@ -335,6 +337,18 @@ def wait_for_lock_wait(database: Database, timeout_s: float = 10) -> None:
     raise AssertionError(f"no session waited for a lock within {timeout_s} s")
 
 
+@contextmanager
+def hold_preparation(database: Database, run_id: UUID) -> Iterator[None]:
+    """Prepare the run in a transaction that commits when the block ends.
+
+    Until then, the transaction holds every lock that preparing the run takes.
+    """
+    with transaction(database) as connection:
+        prepared = preparation._prepare_once(connection, run_id, 100, RELEASE_OUTPUT_VERSIONS)
+        assert prepared is not None and prepared.state == "ready"
+        yield
+
+
 def get_outcomes(database: Database, run_id: UUID) -> dict[str, dict]:
     """The run's outcome rows, by value."""
     with transaction(database, read_only=True) as connection:
@@ -396,7 +410,10 @@ def get_tasks(database: Database, run_id: UUID) -> list[dict]:
     return rows
 
 
-def add_queued_tasks(database, values, *, root, actor="ana", size=1, versions=None, **frozen):
+def add_queued_tasks(
+    database, values, *, root, actor="ana", size=1, versions=None,
+    configuration=OWL_CONFIGURATION, **frozen,
+):
     """A prepared run of `values`, cut into tasks of `size`. Returns the run and its tasks.
 
     `frozen` replaces fields of the run's execution settings, such as `request`.
@@ -404,7 +421,7 @@ def add_queued_tasks(database, values, *, root, actor="ana", size=1, versions=No
     release_versions = versions or RELEASE_OUTPUT_VERSIONS
     settings = {**LOCAL_SETTINGS, "storage": {"kind": "local", "root": root}, **frozen}
     run_id = submit(
-        database, values, actor=actor, execution_settings=settings,
+        database, values, configuration, actor=actor, execution_settings=settings,
         release_versions=release_versions,
     )
     prepare_run(database, run_id, recordings_per_task=size, release_versions=release_versions)
@@ -509,10 +526,13 @@ def write_task_result(work_file: WorkFile, result: InferenceTaskResult | bytes) 
     path.write_bytes(data)
 
 
-def add_submitted_task(database, root, values=("a", "b"), *, actor="ana"):
+def add_submitted_task(
+    database, root, values=("a", "b"), *, actor="ana", configuration=OWL_CONFIGURATION
+):
     """A submitted task of a new run that holds `values`. Gives the task and its compute."""
     _, [task_id] = add_queued_tasks(
-        database, list(values), root=root, actor=actor, size=len(values)
+        database, list(values), root=root, actor=actor, size=len(values),
+        configuration=configuration,
     )
     reserve_tasks(
         database, actor=actor, profile=get_local_profile(root), setup="local",
@@ -526,9 +546,9 @@ def add_submitted_task(database, root, values=("a", "b"), *, actor="ana"):
     return task_id, compute
 
 
-def add_finalizing_task(database, root, values=("a", "b")):
+def add_finalizing_task(database, root, values=("a", "b"), configuration=OWL_CONFIGURATION):
     """A finalizing task of a new run that holds `values`. Gives the task and its work file."""
-    task_id, compute = add_submitted_task(database, root, values)
+    task_id, compute = add_submitted_task(database, root, values, configuration=configuration)
     compute.script("describe", ComputeStatus(state="ended"))
     assert update_task(database, task_id, compute) == "finalizing"
     return task_id, get_work_file(database, task_id)
