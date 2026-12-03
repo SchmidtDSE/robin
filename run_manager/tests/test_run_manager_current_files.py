@@ -2,8 +2,6 @@
 
 import pytest
 
-from robin_contracts.tasks import ModelOutputVersion
-from robin_run_manager.versions import RELEASE_OUTPUT_VERSIONS
 from run_fixtures import (
     OWL_VERSION,
     HEAD_CONFIGURATION,
@@ -13,6 +11,7 @@ from run_fixtures import (
     add_covered_result,
     add_output_file,
     add_task,
+    get_release,
     register_fixture_models,
     set_outcome,
     submit,
@@ -25,14 +24,6 @@ from run_fixtures import get_current_files as get_rows
 def registered(migrated_database):
     register_fixture_models(migrated_database)
     return migrated_database
-
-
-def get_release(versions: dict[str, int]) -> tuple[ModelOutputVersion, ...]:
-    """The release's versions, with each one that `versions` names changed."""
-    return tuple(
-        ModelOutputVersion(model=entry.model, version=versions.get(entry.model, entry.version))
-        for entry in RELEASE_OUTPUT_VERSIONS
-    )
 
 
 def get_current(database) -> list[tuple]:

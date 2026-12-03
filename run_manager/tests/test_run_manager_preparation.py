@@ -26,6 +26,7 @@ from run_fixtures import (
     register_fixture_models,
     set_outcome,
     submit,
+    wait_for_lock_wait,
     withdraw,
 )
 
@@ -368,6 +369,30 @@ def test_a_head_pins_the_backbones_embeddings_file(registered):
         "a": ("pending", None, files["a"]),
         "b": ("pending", None, files["b"]),
     }
+
+
+def test_a_head_waits_for_a_backbone_withdrawal_and_then_does_not_pin_its_files(registered):
+    backbone, _ = add_backbone_with_files(registered, ["a"])
+    head = submit(registered, ["a"], HEAD_CONFIGURATION)
+    worker = threading.Thread(target=prepare, args=(registered, head))
+    try:
+        with transaction(registered) as connection:
+            # Hold the lock that a withdrawal holds, and withdraw while the head waits.
+            connection.execute("SELECT 1 FROM runs WHERE run_id = %s FOR UPDATE", (backbone,))
+            worker.start()
+            wait_for_lock_wait(registered)
+            connection.execute(
+                "UPDATE runs SET withdrawn_at = now(), withdrawn_by = 'ana' WHERE run_id = %s",
+                (backbone,),
+            )
+            connection.execute(
+                "UPDATE recording_outcomes SET state = 'withdrawn' WHERE run_id = %s",
+                (backbone,),
+            )
+    finally:
+        worker.join(timeout=10)
+
+    assert get_pins(registered, head) == {"a": ("skipped", "input_not_available", None)}
 
 
 def test_no_backbone_result_is_skipped_as_input_not_available(registered):

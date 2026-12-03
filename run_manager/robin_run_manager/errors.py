@@ -27,6 +27,8 @@ INVALID_SELECTION = "invalid_selection"
 SOURCE_REFUSED = "source_refused"
 MODEL_NOT_IN_PROFILE = "model_not_in_profile"
 EXPORT_IN_PROGRESS = "export_in_progress"
+RUN_NOT_FINISHED = "run_not_finished"
+RUN_HAS_DEPENDENTS = "run_has_dependents"
 
 REFUSAL_REASONS = (
     NOT_AUTHENTICATED,
@@ -52,6 +54,8 @@ REFUSAL_REASONS = (
     SOURCE_REFUSED,
     MODEL_NOT_IN_PROFILE,
     EXPORT_IN_PROGRESS,
+    RUN_NOT_FINISHED,
+    RUN_HAS_DEPENDENTS,
 )
 
 

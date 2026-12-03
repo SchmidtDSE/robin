@@ -5,6 +5,7 @@ Tests also write outcome rows here to set up a state without running a whole tas
 """
 
 from collections.abc import Callable
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
@@ -24,7 +25,7 @@ from robin_contracts.results import (
     RecordingFailed,
 )
 from robin_contracts.specs import recipe
-from robin_contracts.tasks import InferenceTaskResult
+from robin_contracts.tasks import InferenceTaskResult, ModelOutputVersion
 from robin_contracts.work import work_digest
 from robin_run_manager.configuration import UnresolvedConfiguration, read_configuration
 from robin_run_manager.database import Database, transaction
@@ -55,6 +56,14 @@ def get_release_version(model: str) -> int:
 
 
 OWL_VERSION = get_release_version("model:owl/v4")
+
+
+def get_release(versions: dict[str, int]) -> tuple[ModelOutputVersion, ...]:
+    """Return the release's versions, with each one that `versions` names changed."""
+    return tuple(
+        ModelOutputVersion(model=entry.model, version=versions.get(entry.model, entry.version))
+        for entry in RELEASE_OUTPUT_VERSIONS
+    )
 
 # A request that gives nothing, as a run stores it.
 NO_REQUEST = {"requests": {}, "limits": {}, "active_deadline_seconds": None}
@@ -309,6 +318,21 @@ def withdraw(database: Database, run_id: UUID) -> None:
             "WHERE run_id = %s AND state IN ('pending', 'covered')",
             (run_id,),
         )
+
+
+def wait_for_lock_wait(database: Database, timeout_s: float = 10) -> None:
+    """Return when a session of this database waits for a lock. Fail after `timeout_s`."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        with transaction(database, read_only=True) as connection:
+            waiting = connection.execute(
+                "SELECT count(*) AS n FROM pg_stat_activity "
+                "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            ).fetchone()["n"]
+        if waiting:
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"no session waited for a lock within {timeout_s} s")
 
 
 def get_outcomes(database: Database, run_id: UUID) -> dict[str, dict]:

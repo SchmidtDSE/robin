@@ -182,6 +182,22 @@ def _skip_recordings_without_usable_embeddings(
     """
     backbone = get_stored_configuration(connection, backbone_digest)
     backbone_id = output_version_id(backbone.model.card)
+    # A head must not use files from a withdrawn run. A withdrawal locks the same
+    # backbone runs, so the two cannot happen at the same time:
+    # - If a withdrawal has the lock, this waits. The query below then ignores the
+    #   withdrawn run, so the head does not use its files.
+    # - If this has the lock, a withdrawal waits. It then sees that this head uses the
+    #   run's files, and refuses.
+    # Both lock the runs in order of run ID, so neither can block the other forever.
+    connection.execute(
+        "SELECT cr.run_id FROM runs cr WHERE cr.withdrawn_at IS NULL AND cr.run_id IN ("
+        "SELECT c.run_id FROM recording_outcomes c JOIN run_recordings r "
+        "ON c.namespace = r.namespace AND c.value = r.value "
+        "WHERE r.run_id = %(run_id)s AND c.state = 'covered' "
+        "AND c.configuration_digest = %(backbone)s) "
+        "ORDER BY cr.run_id FOR SHARE",
+        {"run_id": run.run_id, "backbone": backbone_digest},
+    )
     rows = connection.execute(
         "SELECT r.namespace, r.value, c.run_id IS NOT NULL AS covered, f.file_id, f.uri "
         "FROM run_recordings r "

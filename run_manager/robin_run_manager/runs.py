@@ -148,7 +148,7 @@ def list_run_recordings(
     _check_choice("skip_reason", skip_reason, SKIP_REASONS)
     filters = {"run_id": run_id, "state": state, "skip_reason": skip_reason}
     paging = start_page("run_recordings", cursor, limit, filters)
-    after = paging.parse_after_key(_parse_storable_text, _parse_storable_text) or (None, None)
+    after = paging.parse_after_key(parse_storable_text, parse_storable_text) or (None, None)
     with transaction(database, read_only=True) as connection:
         found = _get_run_row(connection, run_id)["run_id"]
         rows = connection.execute(
@@ -295,7 +295,7 @@ def _parse_aware_time(text: str) -> datetime:
     return parsed
 
 
-def _parse_storable_text(text: str) -> str:
+def parse_storable_text(text: str) -> str:
     """`text`, if PostgreSQL can store it. Raises `ValueError` for NUL or a lone surrogate."""
     text.encode("utf-8")
     if "\x00" in text:
