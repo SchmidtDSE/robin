@@ -613,6 +613,35 @@ Example:
 """
 
 
+RUN_WITHDRAW_EPILOG = """\
+Withdraws finished runs, so that their results stop being current. Robin
+withdraws all the runs given, or none of them: if it refuses one run, the
+refusal names that run, and no run is withdrawn.
+
+When a run is withdrawn:
+- Its results leave the current files at once, and the next robin files export
+  leaves them out.
+- An older result of the same configuration becomes current again, and shows as
+  not up to date.
+- Its output files stay in storage. Nothing is deleted.
+- It cannot be undone or retried. Withdrawing it again changes nothing, and
+  keeps the first reason.
+
+Robin refuses:
+- a run with work left (preparing, or with queued, running, or pending work),
+  with run_not_finished. Wait until it finishes.
+- a run whose files a head run uses, with run_has_dependents. Withdraw the head
+  run first, or in the same command. If the head run has work left, wait until
+  it finishes.
+
+Examples:
+
+  robin runs withdraw 0b9c1f9e-5d1c-4f43-9f43-3a6f0e8d2c11 --reason "wrong audio"
+  robin runs withdraw 0b9c1f9e-5d1c-4f43-9f43-3a6f0e8d2c11 \\
+      7d4daf57-1a2b-4c3d-8e9f-0a1b2c3d4e5f --reason "Perch input not normalised"
+"""
+
+
 def _add_run_commands(nouns) -> None:
     run_commands = _add_group(nouns, "runs", "inference runs")
     submit = _add_command(
@@ -666,6 +695,18 @@ def _add_run_commands(nouns) -> None:
         run_commands, "show", commands.show_run, "show one run",
         epilog=RUN_SHOW_EPILOG,
     ).add_argument("run_id", metavar="RUN", help=RUN_HELP)
+    withdraw = _add_command(
+        run_commands, "withdraw", commands.withdraw_runs,
+        "withdraw the results of finished runs", epilog=RUN_WITHDRAW_EPILOG,
+    )
+    withdraw.add_argument(
+        "run_ids", nargs="+", metavar="RUN",
+        help="one or more run IDs, from robin runs submit or robin runs list",
+    )
+    withdraw.add_argument(
+        "--reason", required=True, metavar="TEXT",
+        help="why the results are withdrawn, 1 to 500 characters, shown by robin runs show",
+    )
     recordings = _add_list_command(
         run_commands, "recordings", commands.list_run_recordings, "list a run's recordings",
         columns=commands.RECORDING_COLUMNS,

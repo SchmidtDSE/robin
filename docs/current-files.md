@@ -19,6 +19,9 @@ only with a breaking release.
 The current result of a recording and a configuration is its result in a run that is
 not withdrawn, with the newest output versions.
 
+`robin runs withdraw` withdraws a run. Its files leave the view at once, and the next
+`robin files export` leaves them out.
+
 ## The index file
 
 `robin files export` copies `current_files` to one Parquet file in the profile's

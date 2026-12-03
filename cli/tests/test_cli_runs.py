@@ -8,7 +8,7 @@ import ondio
 import pytest
 import yaml
 
-from robin_run_manager.database import open_database
+from robin_run_manager.database import open_database, transaction
 from robin_run_manager.preparation import prepare_run
 from robin_run_manager.profile import load_profile
 from robin_run_manager.runs import show_run
@@ -506,3 +506,82 @@ def test_submit_pins_with_the_adapter_of_the_models_default_setup(
     submit(robin, "--recordings", str(RECORDINGS), "--preset", "owl", "--setup", "local")
 
     assert (len(local.calls), len(batch.calls)) == (1, 1)
+
+
+# robin runs withdraw
+
+
+def finish_run(database_settings, run_id) -> None:
+    """Make the run ready, with one succeeded task that covered each of its recordings."""
+    database = open_database(database_settings)
+    try:
+        with transaction(database) as connection:
+            connection.execute("UPDATE runs SET state = 'ready' WHERE run_id = %s", (run_id,))
+            task_id = connection.execute(
+                "INSERT INTO tasks (run_id, state, created_by, reserved_at, work_file_digest) "
+                "VALUES (%s, 'succeeded', 'ana', now(), %s) RETURNING task_id",
+                (run_id, "sha256:" + "2" * 64),
+            ).fetchone()["task_id"]
+            connection.execute(
+                "INSERT INTO recording_outcomes (run_id, namespace, value, "
+                "configuration_digest, output_versions, state, task_id) "
+                "SELECT r.run_id, r.namespace, r.value, i.configuration_digest, "
+                "i.output_versions, 'covered', %s "
+                "FROM run_recordings r JOIN inference_runs i USING (run_id) "
+                "WHERE r.run_id = %s",
+                (task_id, run_id),
+            )
+    finally:
+        database.close()
+
+
+def submit_finished(robin, database_settings, *inputs) -> str:
+    run_id = submit(robin, *inputs, "--preset", "owl")["run_id"]
+    finish_run(database_settings, run_id)
+    return run_id
+
+
+def test_runs_withdraw_prints_the_withdrawal_and_runs_show_gives_the_reason(
+    robin, owl_preset, database_settings
+):
+    run_id = submit_finished(robin, database_settings, "--recordings", str(RECORDINGS))
+
+    ran = robin("--json", "runs", "withdraw", run_id, "--reason", "bad input")
+
+    assert ran.code == 0, ran.stderr
+    [withdrawn] = json.loads(ran.stdout)["runs"]
+    assert (withdrawn["run_id"], withdrawn["withdrawn_recordings"]) == (run_id, 3)
+    shown = json.loads(robin("--json", "runs", "show", run_id).stdout)
+    assert (shown["status"], shown["withdrawn_reason"]) == ("withdrawn", "bad input")
+
+
+def test_runs_withdraw_without_a_reason_exits_2(robin, owl_preset):
+    run_id = submit(robin, "--recordings", str(RECORDINGS), "--preset", "owl")["run_id"]
+
+    assert robin("--json", "runs", "withdraw", run_id).code == 2
+
+
+def test_runs_withdraw_without_a_run_exits_2(robin, owl_preset):
+    assert robin("--json", "runs", "withdraw", "--reason", "bad input").code == 2
+
+
+def test_runs_withdraw_takes_several_runs(robin, owl_preset, database_settings):
+    first = submit_finished(robin, database_settings, "--recordings", str(RECORDINGS))
+    second = submit_finished(
+        robin, database_settings, "--uris", str(URIS), "--namespace", "other"
+    )
+
+    ran = robin("--json", "runs", "withdraw", first, second, "--reason", "bad input")
+
+    assert ran.code == 0, ran.stderr
+    for run_id in (first, second):
+        assert json.loads(robin("--json", "runs", "show", run_id).stdout)["status"] == "withdrawn"
+
+
+def test_runs_withdraw_of_an_unfinished_run_exits_1_with_run_not_finished(robin, owl_preset):
+    run_id = submit(robin, "--recordings", str(RECORDINGS), "--preset", "owl")["run_id"]
+
+    ran = robin("--json", "runs", "withdraw", run_id, "--reason", "bad input")
+
+    assert ran.code == 1
+    assert ran.error()["reason"] == "run_not_finished"

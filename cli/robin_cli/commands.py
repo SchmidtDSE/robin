@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from robin_cli.catalog import get_manifest_from_catalog, parse_selection
-from robin_run_manager import migrations, models, presets, reconcile, runs, submit
+from robin_run_manager import migrations, models, presets, reconcile, runs, submit, withdrawal
 from robin_run_manager.compose import Services
 from robin_run_manager.configuration import read_configuration
 from robin_run_manager.errors import (
@@ -220,6 +220,15 @@ def list_runs(context: Context, arguments) -> Output:
 
 def show_run(context: Context, arguments) -> Output:
     return _show(runs.show_run(context.services.database, arguments.run_id))
+
+
+def withdraw_runs(context: Context, arguments) -> Output:
+    return _show(
+        withdrawal.withdraw_runs(
+            context.services.database, arguments.run_ids,
+            reason=arguments.reason, actor=context.actor,
+        )
+    )
 
 
 def list_run_recordings(context: Context, arguments) -> Output:
