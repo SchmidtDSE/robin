@@ -6,7 +6,8 @@ model_version: v1p8
 runtime: tensorflow
 
 # The network takes 5 seconds of raw audio at 32 kHz, 160,000 samples, and makes its own
-# spectrogram. Windows do not overlap unless a work sets window_overlap.
+# spectrogram. The runner normalises each window as Perch's authors do, to a mean of 0
+# and a peak of 0.25. Windows do not overlap unless a work sets window_overlap.
 window_duration: 5.0
 sample_rate: 32000
 

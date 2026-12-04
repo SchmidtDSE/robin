@@ -658,6 +658,20 @@ def padded_slice(whole: np.ndarray, first: int) -> np.ndarray:
     return row
 
 
+def normalised(row: np.ndarray) -> np.ndarray:
+    """Return the row as perch-hoplite gives it to Perch, in float32: the mean subtracted,
+    then scaled to a peak of 0.25. A constant row is all zeros."""
+    row = np.asarray(row, dtype=np.float32)
+    if row.max() == row.min():
+        return np.zeros_like(row)
+    centred = row - np.mean(row, dtype=np.float32)
+    return centred / np.max(np.abs(centred)) * np.float32(0.25)
+
+
+def assert_rows_close(found: np.ndarray, expected: np.ndarray) -> None:
+    np.testing.assert_allclose(found, expected, rtol=0, atol=1e-6)
+
+
 # Windowing.
 
 
@@ -672,18 +686,17 @@ def test_a_32khz_file_yields_one_window_per_started_5_seconds(runtime, tmp_path,
     assert [(w.start, w.end) for w in windows] == [(5.0 * i, 5.0 * i + 5.0) for i in range(count)]
 
 
-def test_the_last_window_is_padded_with_zeros_at_its_end(runtime, tmp_path):
+def test_the_last_window_is_padded_at_its_end_then_normalised(runtime, tmp_path):
     model, samples, path = model_and_noise(runtime, tmp_path, WINDOW + 1000)
     run(model, path)
     last = get_rows_given_to(runtime)[1]
-    assert np.array_equal(last[:1000], samples[WINDOW:])
-    assert np.array_equal(last[1000:], np.zeros(WINDOW - 1000, dtype=np.float32))
+    assert_rows_close(last, normalised(padded_slice(samples, WINDOW)))
 
 
-def test_a_mono_window_reaches_the_model_bit_for_bit(runtime, tmp_path):
+def test_a_mono_window_reaches_the_model_normalised(runtime, tmp_path):
     model, samples, path = model_and_noise(runtime, tmp_path, WINDOW)
     run(model, path)
-    assert np.array_equal(get_rows_given_to(runtime)[0], samples)
+    assert_rows_close(get_rows_given_to(runtime)[0], normalised(samples))
 
 
 def test_a_stereo_window_reaches_the_model_as_its_channel_mean(runtime, tmp_path):
@@ -691,7 +704,7 @@ def test_a_stereo_window_reaches_the_model_as_its_channel_mean(runtime, tmp_path
     samples = noise(WINDOW, channels=2)
     run(model, write_audio(tmp_path / "a.wav", samples, 32000))
     expected = np.mean(samples, axis=1, dtype=np.float32)
-    assert np.array_equal(get_rows_given_to(runtime)[0], expected)
+    assert_rows_close(get_rows_given_to(runtime)[0], normalised(expected))
 
 
 @pytest.mark.parametrize("channels", [None, 2], ids=["mono", "stereo"])
@@ -707,7 +720,7 @@ def test_each_window_at_another_rate_equals_the_whole_recording_resampled(
     assert len(windows) == len(rows) == 4
     assert len(runtime.serving_calls()) == 2
     for i, row in enumerate(rows):
-        assert np.array_equal(row, padded_slice(whole, WINDOW * i)), i
+        assert_rows_close(row, normalised(padded_slice(whole, WINDOW * i)))
 
 
 @pytest.mark.parametrize("rate", [48000, 44100])
@@ -729,7 +742,7 @@ def test_overlapping_windows_at_another_rate_each_equal_the_whole_recording_resa
     assert [w.start for w in windows] == [0.0, 2.5, 5.0, 7.5]
     whole = whole_recording_resampled(samples, 48000)
     for i, row in enumerate(get_rows_given_to(runtime)):
-        assert np.array_equal(row, padded_slice(whole, 80000 * i)), i
+        assert_rows_close(row, normalised(padded_slice(whole, 80000 * i)))
 
 
 @pytest.mark.parametrize("channels", [None, 2], ids=["mono", "stereo"])
@@ -749,7 +762,66 @@ def test_block_reads_equal_the_whole_recording_resampled_across_block_edges(
     rows = get_rows_given_to(runtime)
     assert len(windows) == len(rows) > 4
     for window, row in zip(windows, rows, strict=True):
-        assert np.array_equal(row, padded_slice(whole, round(window.start * 32000))), window.start
+        assert_rows_close(row, normalised(padded_slice(whole, round(window.start * 32000))))
+
+
+# Normalisation: each row reaches the model as perch-hoplite gives it to Perch.
+
+
+def test_each_row_reaches_the_model_with_mean_0_and_peak_0_25(runtime, tmp_path):
+    model, _, path = model_and_noise(runtime, tmp_path, 2 * WINDOW + 1000)
+    run(model, path)
+    rows = get_rows_given_to(runtime)
+    assert len(rows) == 3
+    for row in rows:
+        assert row.dtype == np.float32
+        assert abs(float(np.mean(row, dtype=np.float64))) < 1e-6
+        assert np.isclose(np.max(np.abs(row)), 0.25, rtol=0, atol=1e-7)
+
+
+def test_a_quiet_window_and_the_same_window_louder_reach_the_model_as_one_row(
+    runtime, tmp_path
+):
+    model = runtime.adapter.build(perch_context(tmp_path, resources={"batch_size": 1}))
+    samples = noise(WINDOW) * 2
+    for name, amplitude in (("quiet.wav", 0.0005), ("loud.wav", 0.5)):
+        run(model, write_audio(tmp_path / name, samples * np.float32(amplitude), 32000))
+    quiet, loud = (call.values[0] for call in runtime.serving_calls())
+    assert_rows_close(quiet, loud)
+
+
+def test_a_window_of_one_16_bit_step_is_scaled_to_a_peak_of_0_25(runtime, tmp_path):
+    model = runtime.adapter.build(perch_context(tmp_path))
+    samples = np.zeros(WINDOW, dtype=np.float32)
+    samples[1000::7919] = np.float32(1 / 32768)
+    samples[5000::7919] = np.float32(-1 / 32768)
+    run(model, write_audio(tmp_path / "a.wav", samples, 32000))
+    row = get_rows_given_to(runtime)[0]
+    assert np.isclose(np.max(np.abs(row)), 0.25, rtol=0, atol=1e-7)
+    assert_rows_close(row, normalised(samples))
+
+
+@pytest.mark.parametrize("value", [0.0, 0.1], ids=["zeros", "constant_0_1"])
+def test_a_silent_or_constant_window_reaches_the_model_as_zeros(runtime, tmp_path, value):
+    model = runtime.adapter.build(perch_context(tmp_path))
+    samples = np.full(WINDOW, value, dtype=np.float32)
+    [window] = run(model, write_audio(tmp_path / "a.wav", samples, 32000))
+    [call] = runtime.serving_calls()
+    assert np.array_equal(call.values[0], np.zeros(WINDOW, dtype=np.float32))
+    assert np.isfinite(window.scores).all()
+
+
+def test_a_constant_window_with_one_sample_changed_is_scaled(runtime, tmp_path):
+    model = runtime.adapter.build(perch_context(tmp_path))
+    samples = np.full(WINDOW, 0.1, dtype=np.float32)
+    samples[WINDOW // 2] = np.float32(0.1 + 1 / 32768)
+    run(model, write_audio(tmp_path / "a.wav", samples, 32000))
+    [call] = runtime.serving_calls()
+    row = call.values[0]
+    # The float32 mean of this row is off by more than the one sample moves it, so the
+    # row's mean is not 0. perch-hoplite's formula gives the same row.
+    assert_rows_close(row, normalised(samples))
+    assert np.isclose(np.max(np.abs(row)), 0.25, rtol=0, atol=1e-7)
 
 
 def test_the_extra_rows_of_a_full_batch_give_no_outputs(runtime, tmp_path):
@@ -823,7 +895,7 @@ def test_a_start_on_the_grid_the_rates_share_runs_and_one_off_it_is_refused(
         assert [w.start for w in windows] == [0.0625 * i for i in range(17)]
         whole = whole_recording_resampled(samples, rate)
         for i, row in enumerate(get_rows_given_to(runtime)):
-            assert np.array_equal(row, padded_slice(whole, 2000 * i)), i
+            assert_rows_close(row, normalised(padded_slice(whole, 2000 * i)))
     else:
         with pytest.raises(ValueError, match=r"0\.0625") as caught:
             run(model, path)

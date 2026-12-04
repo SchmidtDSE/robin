@@ -33,7 +33,7 @@ from robin_run_manager.submit import submit_run
 from robin_run_manager.versions import RELEASE_OUTPUT_VERSIONS
 
 from model_fixtures import read_pinned_model
-from run_fixtures import KUBERNETES_SETTINGS, LOCAL_SETTINGS, get_fixed_settings
+from run_fixtures import KUBERNETES_SETTINGS, LOCAL_SETTINGS, PERCH_VERSION, get_fixed_settings
 
 FIXTURES = Path(__file__).parent / "fixtures"
 OWL_CONFIGURATION = read_configuration(FIXTURES / "configuration-owl-v4.yaml")
@@ -219,7 +219,7 @@ def test_a_head_run_freezes_both_versions(registered):
         "SELECT output_versions FROM inference_runs WHERE run_id = %s",
         submitted.run_id,
     )
-    assert run["output_versions"] == {"head_runtime:onnx": 3, "model:perch/v1p8": 1}
+    assert run["output_versions"] == {"head_runtime:onnx": 3, "model:perch/v1p8": PERCH_VERSION}
 
 
 def test_the_provenance_is_stored_with_the_recording_count(registered):

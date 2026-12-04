@@ -59,6 +59,30 @@ models are in the table's order.
 - **Outputs:** none before.
 - **Old outputs:** none before.
 
+## model:perch/v1p8 version 2
+
+- **Date:** 2026-12-03
+- **Commit:** the commit that adds this entry.
+- **Cause:** the adapter. It now normalises each 5 s window before the model, as Perch's
+  authors do: it subtracts the window's mean, then scales the window to a peak of 0.25,
+  in float32. A window whose samples are all equal reaches the model as zeros. Before,
+  the adapter gave the model each window as it was read.
+- **Outputs:** every Perch score and embedding changes, because every window reaches the
+  model at another level. Quiet windows change most. Given raw, a quiet window was close
+  to silence and got Perch's fixed output for silence, with hundreds of labels at 0.1 or
+  more. Normalised, it gets ordinary scores. On the 14 SoundHub clips of the reference
+  check, the quiet night windows had 364 labels at 0.1 or more each, and now have 0.1.
+  Digital silence still gets Perch's output for silence (444 labels at 0.1 or more).
+- **Old outputs:** version 1 outputs are not usable. Withdraw them, and run Perch again.
+  This includes the outputs of heads over version 1 embeddings.
+- **Reference check:** `robin-parity-checks` at commit `79f3b38`,
+  `results/2026-12-03-perch/`. The audio is the 14 SoundHub clips and 70 copies at
+  44.1 kHz, 32 kHz, two channels, 24-bit, and 3 s, compared with `perch-hoplite` 1.0.2.
+  The check ran on Robin `b048cb1` with this change uncommitted (the diff without this
+  file has sha256 `6131b1d2d16a30237d6933de9f92961e1ae58adbf847667d2a9dba9c30001d52`).
+  It passed on the default bounds: 469 full windows judged, 0 failures, a largest score
+  difference of 7.8e-6, and a lowest cosine of 1.000000. Version 1 failed the same check.
+
 ## model:perch/v1p8 version 1
 
 - **Date:** 2026-10-09

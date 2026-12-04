@@ -58,6 +58,7 @@ def get_release_version(model: str) -> int:
 
 
 OWL_VERSION = get_release_version("model:owl/v4")
+PERCH_VERSION = get_release_version("model:perch/v1p8")
 
 
 def get_release(versions: dict[str, int]) -> tuple[ModelOutputVersion, ...]:

@@ -45,10 +45,14 @@ from robin_models._adapter_support.saved_model import (
 from robin_models.registration import SAVED_MODEL_LAYOUT
 
 SIGNATURE = "serving_default"
+# Perch's authors scale each window to this peak before the model (perch-hoplite's
+# `target_peak` for Perch v8).
+TARGET_PEAK = 0.25
 
 # What Perch does whatever its card says. The SavedModel takes 5 seconds of mono audio at
 # 32 kHz, mixed down by channel mean, resampled with SciPy's polyphase resampler with context
-# either side so it equals resampling the whole recording, and zero-padded at the end; it
+# either side so it equals resampling the whole recording, and zero-padded at the end. Each
+# window is then normalised as Perch's authors do, to a mean of 0 and a peak of 0.25. It
 # scores every class, and emits 1,280 float32 embeddings.
 BEHAVIOUR = {
     "window_duration": 5.0,
@@ -162,7 +166,7 @@ class PerchModel:
 
     def _run_batch(self, bounds: Bounds, batch: "np.ndarray") -> Iterator[WindowOutput]:
         """Score one batch of padded rows, and make one output for each window."""
-        logits, embeddings = self._infer(batch)
+        logits, embeddings = self._infer(get_normalised_rows(batch))
         logits = drop_padded_rows(logits, batch, bounds, "logits", OWNER)
         embeddings = drop_padded_rows(embeddings, batch, bounds, "embeddings", OWNER)
         scores = None
@@ -258,6 +262,24 @@ def _read_frames(audio: "sf.SoundFile", first: int, last: int) -> "np.ndarray":
     """Frames `first` to `last`, as float32 with one column per channel."""
     audio.seek(first)
     return audio.read(last - first, dtype="float32", always_2d=True)
+
+
+def get_normalised_rows(batch: "np.ndarray") -> "np.ndarray":
+    """Return each row with its mean subtracted, then scaled to a peak of 0.25, in float32.
+
+    A constant row, whose samples are all equal, becomes all zeros. This is checked on
+    the raw row, because subtracting the mean does not find it: in float32 the mean of a
+    row of 0.1 is 0.10000001, so every sample would become -7.45e-9 and then -0.25. The
+    check is exact, so a quiet row that is not constant is still scaled to a peak of 0.25.
+    """
+    rows = np.asarray(batch, dtype=np.float32)
+    normalised = np.zeros_like(rows)
+    varied = rows.max(axis=1) != rows.min(axis=1)
+    if varied.any():
+        centred = rows[varied] - np.mean(rows[varied], axis=1, keepdims=True, dtype=np.float32)
+        peaks = np.max(np.abs(centred), axis=1, keepdims=True)
+        normalised[varied] = centred / peaks * np.float32(TARGET_PEAK)
+    return normalised
 
 
 def get_sigmoid(logits: "np.ndarray") -> "np.ndarray":

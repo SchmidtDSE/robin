@@ -11,7 +11,7 @@ from robin_run_manager.versions import (
 )
 
 from model_fixtures import read_pinned_model
-from run_fixtures import OWL_VERSION
+from run_fixtures import OWL_VERSION, PERCH_VERSION
 
 OWL = read_pinned_model("owl-v4")
 PERCH = read_pinned_model("perch-v1p8")
@@ -31,7 +31,7 @@ def test_an_audio_run_freezes_its_model_version():
 def test_a_head_run_freezes_the_head_runtime_and_the_backbone():
     assert get_frozen_output_versions([HEAD.card, PERCH.card], RELEASE_OUTPUT_VERSIONS) == {
         "head_runtime:onnx": 1,
-        "model:perch/v1p8": 1,
+        "model:perch/v1p8": PERCH_VERSION,
     }
 
 

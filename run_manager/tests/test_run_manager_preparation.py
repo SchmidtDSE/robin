@@ -22,6 +22,7 @@ from run_fixtures import (
     LOCAL_SETTINGS,
     OWL_CONFIGURATION,
     PERCH_CONFIGURATION,
+    PERCH_VERSION,
     add_finalizing_task,
     add_finished_run,
     add_output_file,
@@ -510,7 +511,7 @@ def test_a_withdrawn_backbone_run_is_ignored(registered):
 
 def test_a_backbone_result_at_another_version_is_ignored(registered):
     newer_perch = tuple(
-        ModelOutputVersion(model=entry.model, version=2)
+        ModelOutputVersion(model=entry.model, version=PERCH_VERSION + 1)
         if entry.model == "model:perch/v1p8" else entry
         for entry in RELEASE_OUTPUT_VERSIONS
     )
