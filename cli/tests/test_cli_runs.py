@@ -193,9 +193,9 @@ def test_runs_recordings_prints_each_recording(robin, owl_preset):
 
     assert ran.code == 0, ran.stderr
     assert ran.stdout.strip().splitlines() == [
-        "survey  site-1/2026-05-01T05:00  -  -",
-        "survey  site-1/2026-05-01T06:00  -  -",
-        "survey  site-2/2026-05-01T05:00  -  -",
+        "survey  site-1/2026-05-01T05:00  -  -  -",
+        "survey  site-1/2026-05-01T06:00  -  -  -",
+        "survey  site-2/2026-05-01T05:00  -  -  -",
     ]
 
 
@@ -215,7 +215,7 @@ def test_runs_tasks_prints_each_task(robin, owl_preset, database_settings):
         ["queued", "2", "-"], ["queued", "1", "-"],
     ]
     recordings = robin("runs", "recordings", run_id, "--state", "pending").stdout
-    assert recordings.strip().splitlines()[0] == "survey  site-1/2026-05-01T05:00  pending  -"
+    assert recordings.strip().splitlines()[0] == "survey  site-1/2026-05-01T05:00  pending  -  0"
 
 
 def write_environment_file(environ, sections) -> None:

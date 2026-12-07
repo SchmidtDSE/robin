@@ -200,13 +200,16 @@ def _skip_recordings_without_usable_embeddings(
 ) -> dict[tuple[str, str], int]:
     """Skip each recording whose backbone embeddings file is missing or cannot be read.
 
-    A file cannot be read if the run's compute kind does not accept its location form.
+    A covered recording with no file had no window, or only silent windows: a backbone
+    that writes embeddings gives every window that is not silent a row. A file cannot
+    be read if the run's compute kind does not accept its location form.
     Returns the embeddings file ID of each other recording, by `(namespace, value)`.
     """
     backbone = get_stored_configuration(connection, backbone_digest)
     backbone_id = output_version_id(backbone.model.card)
     rows = connection.execute(
-        "SELECT r.namespace, r.value, c.run_id IS NOT NULL AS covered, f.file_id, f.uri "
+        "SELECT r.namespace, r.value, c.run_id IS NOT NULL AS covered, c.silent_windows, "
+        "f.file_id, f.uri "
         "FROM run_recordings r "
         "LEFT JOIN (recording_outcomes c JOIN runs cr "
         "ON cr.run_id = c.run_id AND cr.withdrawn_at IS NULL) "
@@ -225,6 +228,8 @@ def _skip_recordings_without_usable_embeddings(
     for row in rows:
         if not row["covered"]:
             skipped.append((row["namespace"], row["value"], "input_not_available"))
+        elif row["file_id"] is None and row["silent_windows"]:
+            skipped.append((row["namespace"], row["value"], "input_all_silent"))
         elif row["file_id"] is None:
             skipped.append((row["namespace"], row["value"], "input_has_no_windows"))
         elif get_unsupported_locations(run.compute_kind, [("embeddings", row["uri"])]):

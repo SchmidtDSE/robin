@@ -18,6 +18,7 @@ SKIP_REASONS = (
     "in_progress",
     "input_not_available",
     "input_has_no_windows",
+    "input_all_silent",
     "input_location_unsupported",
 )
 # The most failure codes that `runs show` gives.
@@ -53,7 +54,11 @@ _SHOW_COLUMNS = """,
     (SELECT coalesce(json_object_agg(skip_reason, n), '{}') FROM (
         SELECT skip_reason, count(*) AS n FROM recording_outcomes o
         WHERE o.run_id = r.run_id AND o.state = 'skipped' GROUP BY skip_reason
-    ) s) AS skip_counts,""" + _FAILURE_CODES_COLUMN
+    ) s) AS skip_counts,
+    (SELECT json_build_object(
+        'windows', coalesce(sum(o.silent_windows), 0),
+        'recordings', count(*) FILTER (WHERE o.silent_windows > 0)
+    ) FROM recording_outcomes o WHERE o.run_id = r.run_id) AS silence,""" + _FAILURE_CODES_COLUMN
 _RUN_FROM = """
 FROM runs r JOIN inference_runs i USING (run_id)
 """
@@ -112,7 +117,8 @@ def list_runs(
 def show_run(database: Database, run_id: str) -> dict:
     """One run: its summary, versions, provenance, frozen settings, counts, and failures.
 
-    `failures.by_code` counts the failed recordings by the scope and code of their
+    `silence` counts the run's silent windows, which have no outputs, and the
+    recordings that have any. `failures.by_code` counts the failed recordings by the scope and code of their
     failure, most first. It holds at most `FAILURE_CODE_LIMIT` entries, and
     `failures.truncated` says if there are more.
     """
@@ -130,6 +136,7 @@ def show_run(database: Database, run_id: str) -> dict:
         "task_counts": row["task_counts"],
         "recording_counts": row["recording_counts"],
         "skip_counts": row["skip_counts"],
+        "silence": row["silence"],
         "failures": _get_failures(row),
     }
 
@@ -143,7 +150,11 @@ def list_run_recordings(
     limit: int = DEFAULT_LIMIT,
     cursor: str | None = None,
 ) -> Page:
-    """A page of the run's recordings. `state` is None until preparation reaches one."""
+    """A page of the run's recordings. `state` is None until preparation reaches one.
+
+    `silent_seconds` is the time in the recording's silent ranges, or None while the
+    recording has no outcome.
+    """
     _check_choice("state", state, RECORDING_STATES)
     _check_choice("skip_reason", skip_reason, SKIP_REASONS)
     filters = {"run_id": run_id, "state": state, "skip_reason": skip_reason}
@@ -153,7 +164,10 @@ def list_run_recordings(
         found = _get_run_row(connection, run_id)["run_id"]
         rows = connection.execute(
             "SELECT r.namespace, r.value, r.audio_uri, r.duration_seconds, o.state, "
-            "o.skip_reason, o.task_id, o.input_file_id "
+            "o.skip_reason, o.task_id, o.input_file_id, "
+            "CASE WHEN o.state IS NULL THEN NULL ELSE coalesce((SELECT sum("
+            "(s ->> 1)::double precision - (s ->> 0)::double precision) "
+            "FROM jsonb_array_elements(o.silent_ranges) s), 0) END AS silent_seconds "
             "FROM run_recordings r LEFT JOIN recording_outcomes o USING (run_id, namespace, value) "
             "WHERE r.run_id = %(run_id)s "
             "AND (%(state)s::text IS NULL OR o.state = %(state)s) "

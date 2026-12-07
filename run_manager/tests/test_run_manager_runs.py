@@ -366,7 +366,7 @@ def test_recordings_are_listed_by_namespace_and_value(registered):
     assert [item["value"] for item in items] == sorted(values)
     assert set(items[0]) == {
         "namespace", "value", "audio_uri", "duration_seconds", "state", "skip_reason",
-        "task_id", "input_file_id",
+        "task_id", "input_file_id", "silent_seconds",
     }
     assert items[0]["state"] == "pending"
     assert isinstance(items[0]["task_id"], str)
@@ -458,3 +458,47 @@ def test_a_recordings_cursor_with_text_the_database_cannot_store_is_refused(regi
     )
 
     assert refused.reason == INVALID_CURSOR
+
+
+def set_silence(database, run_id, value, count, ranges) -> None:
+    with transaction(database) as connection:
+        connection.execute(
+            "UPDATE recording_outcomes SET silent_windows = %s, silent_ranges = %s "
+            "WHERE run_id = %s AND value = %s",
+            (count, Json(ranges), run_id, value),
+        )
+
+
+def test_show_run_counts_the_silent_windows_and_the_recordings_with_any(registered):
+    run_id = add_finished_run(registered, ["a", "b", "c"])
+    set_silence(registered, run_id, "a", 3, [[0.0, 10.0]])
+    set_silence(registered, run_id, "b", 2, [[0.0, 5.0], [20.0, 25.0]])
+
+    shown = show_run(registered, str(run_id))
+
+    assert shown["silence"] == {"windows": 5, "recordings": 2}
+
+
+def test_show_run_counts_no_silence_for_a_run_with_none(registered):
+    run_id = add_finished_run(registered, ["a"])
+
+    assert show_run(registered, str(run_id))["silence"] == {"windows": 0, "recordings": 0}
+
+
+def test_each_recording_gives_the_seconds_in_its_silent_ranges(registered):
+    run_id = add_finished_run(registered, ["a", "b"])
+    set_silence(registered, run_id, "a", 3, [[0.0, 7.5], [20.0, 25.0]])
+
+    items = list_run_recordings(registered, str(run_id)).items
+
+    assert [(item["value"], item["silent_seconds"]) for item in items] == [
+        ("a", 12.5), ("b", 0.0),
+    ]
+
+
+def test_a_recording_with_no_outcome_has_no_silent_seconds(registered):
+    run_id = submit(registered, ["a"])
+
+    [item] = list_run_recordings(registered, str(run_id)).items
+
+    assert item["silent_seconds"] is None

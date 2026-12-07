@@ -34,7 +34,7 @@ from robin_run_manager.recording_inputs import (
 MODEL_COLUMNS = ("MODEL", "KIND", "CARD_DIGEST")
 PRESET_COLUMNS = ("NAME", "MODEL", "CONFIGURATION_DIGEST")
 RUN_COLUMNS = ("RUN", "STATUS", "SUBMITTED_BY", "CREATED_AT", "RECORDINGS")
-RECORDING_COLUMNS = ("NAMESPACE", "VALUE", "STATE", "SKIP_REASON")
+RECORDING_COLUMNS = ("NAMESPACE", "VALUE", "STATE", "SKIP_REASON", "SILENT_S")
 TASK_COLUMNS = ("TASK", "STATE", "RECORDINGS", "REASON")
 
 
@@ -244,7 +244,11 @@ def list_run_recordings(context: Context, arguments) -> Output:
         arguments,
         RECORDING_COLUMNS,
         lambda item: (
-            item["namespace"], item["value"], item["state"] or "-", item["skip_reason"] or "-"
+            item["namespace"],
+            item["value"],
+            item["state"] or "-",
+            item["skip_reason"] or "-",
+            "-" if item["silent_seconds"] is None else f"{item['silent_seconds']:g}",
         ),
     )
 

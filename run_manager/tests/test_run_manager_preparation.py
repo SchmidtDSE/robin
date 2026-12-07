@@ -487,6 +487,23 @@ def test_a_pending_or_failed_backbone_outcome_is_input_not_available(registered,
     assert get_pins(registered, head) == {"a": ("skipped", "input_not_available", None)}
 
 
+def test_a_covered_backbone_that_was_all_silent_is_input_all_silent(registered):
+    backbone = add_finished_run(registered, ["a", "b"], PERCH_CONFIGURATION)
+    add_output_file(registered, backbone, "b")
+    with transaction(registered) as connection:
+        connection.execute(
+            "UPDATE recording_outcomes SET silent_windows = 2, silent_ranges = '[[0, 10]]' "
+            "WHERE run_id = %s AND value = 'a'",
+            (backbone,),
+        )
+
+    head = add_prepared_head(registered, ["a", "b"])
+
+    assert get_pins(registered, head)["a"] == ("skipped", "input_all_silent", None)
+    assert get_pins(registered, head)["b"][0] == "pending"
+    assert get_outcomes(registered, head)["a"]["task_id"] is None
+
+
 def test_a_covered_backbone_with_no_embeddings_file_is_input_has_no_windows(registered):
     backbone = add_finished_run(registered, ["a"], PERCH_CONFIGURATION)
     add_output_file(registered, backbone, "a", kind="scores")

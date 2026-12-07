@@ -14,12 +14,12 @@ from typing import Any, Literal
 from uuid import UUID
 
 import psycopg
-from psycopg.types.json import Json
+from psycopg.types.json import Json, Jsonb
 from pydantic import ValidationError
 
 from robin_contracts.ports.compute import ComputeAdapter, ComputeRequest, ComputeStatus, ComputeTask
 from robin_contracts.ports.storage import TaskStorage
-from robin_contracts.results import InferenceCompleted, InferenceFailure
+from robin_contracts.results import InferenceCompleted, InferenceFailure, RecordingCoverage
 from robin_contracts.tasks import (
     InferenceTaskResult,
     SplitLocation,
@@ -458,18 +458,21 @@ def _write_recording_outcomes(
 ) -> None:
     """Record the outcome of each recording of a completed result.
 
-    Each finished recording is covered, with its windows and audio checksum. Each failed
+    Each finished recording is covered, with its windows, silent windows and audio
+    checksum. Each failed
     recording is failed. Each file gets one `output_files` row, with its size and row count.
     """
     with connection.cursor() as cursor:
         cursor.executemany(
             "UPDATE recording_outcomes SET state = 'covered', windows_completed = %s, "
-            "first_window_start_s = %s, last_window_end_s = %s, input_checksum = %s "
+            "first_window_start_s = %s, last_window_end_s = %s, input_checksum = %s, "
+            "silent_windows = %s, silent_ranges = %s "
             "WHERE task_id = %s AND namespace = %s AND value = %s AND state = 'pending'",
             [
                 (
                     covered.windows_completed, covered.first_window_start_s,
                     covered.last_window_end_s, covered.input_checksum,
+                    *_get_silence_columns(covered),
                     task_id, covered.namespace, covered.value,
                 )
                 for covered in completed.coverage
@@ -505,3 +508,10 @@ def _write_recording_outcomes(
                 for artifact in completed.artifacts
             ],
         )
+
+
+def _get_silence_columns(covered: RecordingCoverage) -> tuple[int, Jsonb]:
+    """The silent window count and ranges to store: 0 and [] when there are none."""
+    if covered.silence is None:
+        return 0, Jsonb([])
+    return covered.silence.count, Jsonb([list(one) for one in covered.silence.ranges])

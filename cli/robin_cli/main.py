@@ -601,9 +601,11 @@ RUN_SHOW_EPILOG = f"""\
 Prints the run's status, who submitted it and when, its configuration digest and
 output versions, its provenance (where its recording list came from), the compute
 and storage settings that it keeps from submit, its task and recording counts by
-state, its skip counts by reason, and its failures: why preparation failed, and
-the failed recordings counted by the scope and code of their failure, most first
-(at most 20; "truncated" says if there are more). A withdrawn run also shows who
+state, its skip counts by reason, its silent windows (windows whose samples were
+all equal, which get no outputs) and the number of recordings that have any, and
+its failures: why preparation failed, and the failed recordings counted by the
+scope and code of their failure, most first (at most 20; "truncated" says if
+there are more). A withdrawn run also shows who
 withdrew it, when, and why.
 
 {RUN_STATUSES}
@@ -711,7 +713,8 @@ def _add_run_commands(nouns) -> None:
         run_commands, "recordings", commands.list_run_recordings, "list a run's recordings",
         columns=commands.RECORDING_COLUMNS,
         note="STATE is - until preparation gives the recording one. SKIP_REASON is - "
-        "unless the\nrecording was skipped.",
+        "unless the\nrecording was skipped. SILENT_S is the seconds of the recording's "
+        "silent windows,\nwhich get no outputs; it is - until the recording has a state.",
         example="robin runs recordings RUN --state skipped --skip-reason already_covered",
     )
     recordings.add_argument("run_id", metavar="RUN", help=RUN_HELP)

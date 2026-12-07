@@ -7,7 +7,7 @@ import pytest
 from robin_adapters.storage.local.adapter import LocalTaskStorage
 from robin_adapters.storage.location import split_location
 from robin_contracts.ports.compute import ComputeStatus
-from robin_contracts.results import FailureReport, InferenceFailure
+from robin_contracts.results import FailureReport, InferenceFailure, SilentWindows
 from robin_contracts.tasks import TaskRefusal, WorkerError
 from robin_contracts.work import work_digest
 from robin_run_manager.database import transaction
@@ -26,6 +26,7 @@ from run_fixtures import (
     update_task,
     count_in_flight,
     get_coverage_facts,
+    get_silence_facts,
     get_current_files,
     get_output_file_facts,
     get_outcomes,
@@ -317,6 +318,32 @@ def test_a_covered_recording_stores_its_windows_and_audio_checksum(registered, r
         "a": (3, 0.0, 9.0, "sha256:" + "c" * 64),
         "b": (3, 0.0, 9.0, "sha256:" + "c" * 64),
     }
+
+
+def test_a_covered_recording_stores_its_silent_windows(registered, root):
+    task_id, work_file = add_finalizing_task(registered, root)
+    silence = SilentWindows(count=2, ranges=((0.0, 3.0), (6.0, 9.0)))
+    completed = build_completed(work_file, silence={"a": silence})
+    write_task_result(work_file, build_task_result(work_file, completed))
+
+    assert store_outcome(registered, task_id) == "recorded"
+
+    assert get_silence_facts(registered, task_id) == {
+        "a": (2, [[0.0, 3.0], [6.0, 9.0]]),
+        "b": (0, []),
+    }
+
+
+def test_an_all_silent_recording_is_covered_with_no_output_file(registered, root):
+    task_id, work_file = add_finalizing_task(registered, root)
+    completed = build_completed(work_file, all_silent=("a",))
+    write_task_result(work_file, build_task_result(work_file, completed))
+
+    assert store_outcome(registered, task_id) == "recorded"
+
+    assert get_recordings(registered, task_id)["a"] == ("covered", None)
+    assert get_silence_facts(registered, task_id)["a"] == (3, [[0.0, 9.0]])
+    assert set(get_output_file_facts(registered, task_id)) == {("b", "scores")}
 
 
 def test_a_failed_recording_stores_no_window_facts(registered, root):

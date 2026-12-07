@@ -5,7 +5,7 @@ Tests also write outcome rows here to set up a state without running a whole tas
 """
 
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +24,7 @@ from robin_contracts.results import (
     InferenceCompleted,
     RecordingCoverage,
     RecordingFailed,
+    SilentWindows,
 )
 from robin_contracts.specs import recipe
 from robin_contracts.tasks import InferenceTaskResult, ModelOutputVersion
@@ -373,6 +374,17 @@ def get_output_file_facts(
     return {(row["value"], row["kind"]): (row["size_bytes"], row["rows"]) for row in rows}
 
 
+def get_silence_facts(database: Database, task_id: UUID) -> dict[str, tuple]:
+    """The silent window count and silent ranges of each recording of the task, by value."""
+    with transaction(database, read_only=True) as connection:
+        rows = connection.execute(
+            "SELECT value, silent_windows, silent_ranges FROM recording_outcomes "
+            "WHERE task_id = %s",
+            (task_id,),
+        ).fetchall()
+    return {row["value"]: (row["silent_windows"], row["silent_ranges"]) for row in rows}
+
+
 def get_coverage_facts(database: Database, task_id: UUID) -> dict[str, tuple]:
     """The window facts and audio checksum of each recording of the task, by value:
     windows completed, first window start, last window end, and input checksum."""
@@ -462,13 +474,23 @@ def get_work_file(database: Database, task_id: UUID) -> WorkFile:
 
 
 def build_completed(
-    work_file: WorkFile, failed=(), input_checksum: str | None = None
+    work_file: WorkFile,
+    failed=(),
+    input_checksum: str | None = None,
+    silence: Mapping[str, SilentWindows] | None = None,
+    all_silent=(),
 ) -> InferenceCompleted:
     """A completed result of the work file's task. Each recording whose value is not in
     `failed` is covered, with one scores file under the task's output root. Each
-    covered recording has `input_checksum` as its audio checksum."""
+    covered recording has `input_checksum` as its audio checksum, and the silent windows
+    that `silence` gives for its value. Each recording in `all_silent` is covered with 3
+    silent windows and no file."""
     task = work_file.task
+    silence = dict(silence or {})
+    for value in all_silent:
+        silence[value] = SilentWindows(count=3, ranges=((0.0, 9.0),))
     covered = [one for one in task.work.recordings if one.value not in failed]
+    scored = [one for one in covered if one.value not in all_silent]
     return InferenceCompleted(
         schema_version="robin.inference-result/1",
         work_digest=work_digest(task.work),
@@ -487,13 +509,15 @@ def build_completed(
                 size_bytes=100,
                 rows=3,
             )
-            for one in covered
+            for one in scored
         ),
         coverage=tuple(
             RecordingCoverage(
-                namespace=one.namespace, value=one.value, windows_completed=3, score_rows=3,
+                namespace=one.namespace, value=one.value, windows_completed=3,
+                score_rows=0 if one.value in all_silent else 3,
                 embedding_rows=0, detection_rows=0, first_window_start_s=0.0,
                 last_window_end_s=9.0, input_checksum=input_checksum,
+                silence=silence.get(one.value),
             )
             for one in covered
         ),

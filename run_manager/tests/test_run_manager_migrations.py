@@ -10,6 +10,7 @@ from robin_run_manager import migrations
 from robin_run_manager.database import transaction
 from robin_run_manager.errors import Refused
 from robin_run_manager.migrations import load_migrations, migrate, require_current_schema
+from run_fixtures import PERCH_CONFIGURATION, add_finished_run, register_fixture_models
 
 
 def folder_with(path, files):
@@ -52,6 +53,7 @@ def test_the_schema_folder_holds_the_release_migrations():
     assert [migration.name for migration in found] == [
         "0001_models_and_presets", "0002_runs", "0003_launch_and_outcomes",
         "0004_output_facts", "0005_current_files_once", "0006_withdrawn_reason",
+        "0007_silent_windows",
     ]
 
 
@@ -178,3 +180,37 @@ def test_a_database_user_with_its_own_schema_is_current_after_migrate(database):
     migrate(database)
 
     require_current_schema(database)
+
+
+def test_silent_windows_are_added_to_outcomes_that_exist(database):
+    release = load_migrations(files("robin_run_manager") / "schema")
+    migrate(database, [one for one in release if one.version <= 6])
+    register_fixture_models(database)
+    run_id = add_finished_run(database, ["a", "b"], PERCH_CONFIGURATION)
+
+    migrate(database, release)
+
+    with transaction(database) as connection:
+        rows = connection.execute(
+            "SELECT silent_windows, silent_ranges FROM recording_outcomes WHERE run_id = %s",
+            (run_id,),
+        ).fetchall()
+    assert [(row["silent_windows"], row["silent_ranges"]) for row in rows] == [(0, [])] * 2
+
+
+@pytest.mark.parametrize(
+    ("count", "ranges"), [(2, "[]"), (0, "[[0, 5]]")], ids=["count_only", "ranges_only"]
+)
+def test_a_silent_count_and_ranges_that_disagree_are_refused(database, count, ranges):
+    release = load_migrations(files("robin_run_manager") / "schema")
+    migrate(database, release)
+    register_fixture_models(database)
+    run_id = add_finished_run(database, ["a"], PERCH_CONFIGURATION)
+
+    with pytest.raises(psycopg.errors.CheckViolation):
+        with transaction(database) as connection:
+            connection.execute(
+                "UPDATE recording_outcomes SET silent_windows = %s, silent_ranges = %s "
+                "WHERE run_id = %s",
+                (count, ranges, run_id),
+            )
