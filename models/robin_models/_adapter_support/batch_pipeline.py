@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
+from typing import Literal
 
 import numpy as np
 import soundfile as sf
@@ -18,11 +19,11 @@ from pydantic import Field, PositiveInt
 from robin_contracts.records import WindowOutput
 
 from robin_models._adapter_support.adapter_setup import Resources
+from robin_models._adapter_support.frame_blocks import FrameBlock, read_frame_block
 
 Bounds = Sequence[tuple[float, float]]
 # The callbacks that an adapter passes to `audio_windows.run_windows`, which describes them.
-BlockReader = Callable[[sf.SoundFile, Bounds], object]
-WindowCutter = Callable[[object, float, float], np.ndarray]
+RowMaker = Callable[[FrameBlock], Sequence[np.ndarray]]
 BatchRunner = Callable[[Bounds, np.ndarray], Iterator[WindowOutput]]
 # A batch that a reader has read: its windows' bounds and its padded rows.
 _ReadBatch = tuple[Bounds, np.ndarray]
@@ -133,9 +134,11 @@ class BatchPipeline:
         *,
         width: int,
         resources: WindowResources,
-        read_block: BlockReader,
-        cut_window: WindowCutter,
+        downmix: Literal["mean", "first"],
+        margin_seconds: int,
+        make_rows: RowMaker,
         run_batch: BatchRunner,
+        owner: str,
     ) -> None:
         self._path = path
         self._bounds = bounds
@@ -143,9 +146,11 @@ class BatchPipeline:
         self._batch_size = resources.batch_size
         self._block_seconds = resources.read_block_seconds
         self._read_threads = resources.read_threads
-        self._read_block = read_block
-        self._cut_window = cut_window
+        self._downmix = downmix
+        self._margin_seconds = margin_seconds
+        self._make_rows = make_rows
         self._run_batch = run_batch
+        self._owner = owner
         self.seconds = _Seconds(reads=[0.0] * resources.read_threads)
         self._batch_count = math.ceil(len(bounds) / self._batch_size)
         # Each batch number is taken by one reader, in order.
@@ -252,9 +257,14 @@ class BatchPipeline:
         for block_bounds in _get_blocks(batch_bounds, self._block_seconds):
             if self._stop.is_set():
                 return None
-            block = self._read_block(audio, block_bounds)
-            for start, end in block_bounds:
-                window = self._cut_window(block, start, end)
+            block = read_frame_block(audio, block_bounds, self._downmix, self._margin_seconds)
+            made = self._make_rows(block)
+            if len(made) != len(block_bounds):
+                raise ValueError(
+                    f"{self._owner} made {len(made)} rows for the {len(block_bounds)} "
+                    f"windows of the block at {block_bounds[0][0]} s"
+                )
+            for window in made:
                 # The rest of the row stays zero, which pads the window at the end.
                 rows[row, : len(window)] = window
                 row += 1

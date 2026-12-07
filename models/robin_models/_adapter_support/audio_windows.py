@@ -1,13 +1,15 @@
 """What the BirdNET, Perch and OWL adapters share: each cuts a recording into windows,
 scores them in batches, and makes one output for each window.
 
-Each adapter keeps its own block reader, window cutter and network call, and passes them
-in. Each check takes `owner`, the name the error gives, such as "model perch/v1p8".
+Shared code decodes the audio and mixes it down. Each adapter keeps how it makes its
+rows and its network call, and passes them in. Each check takes `owner`, the name the
+error gives, such as "model perch/v1p8".
 Importing this module loads NumPy and soundfile, but no ML runtime.
 """
 
 from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import soundfile as sf
@@ -19,9 +21,8 @@ from robin_models._adapter_support.adapter_setup import refuse_audio_with_no_len
 from robin_models._adapter_support.batch_pipeline import (
     BatchPipeline,
     BatchRunner,
-    BlockReader,
     Bounds,
-    WindowCutter,
+    RowMaker,
     WindowResources,
 )
 
@@ -32,17 +33,22 @@ def run_windows(
     geometry: WindowGeometry,
     width: int,
     resources: WindowResources,
-    read_block: BlockReader,
-    cut_window: WindowCutter,
+    downmix: Literal["mean", "first"],
+    margin_seconds: int = 0,
+    make_rows: RowMaker,
     run_batch: BatchRunner,
     log: Log,
     owner: str,
 ) -> Iterator[WindowOutput]:
     """Read and score the recording one batch at a time, yielding each window in order.
 
-    `read_block(audio, bounds)` decodes the audio of a block of windows, given their
-    bounds, and returns it in the adapter's own form. `cut_window(block, start, end)`
-    returns one window's samples from that block at the model's rate, not yet padded.
+    The windows of a batch are decoded in blocks (see `frame_blocks.read_frame_block`).
+    Each block holds the frames at the file's rate, mixed down by `downmix`, the card's
+    value, with `margin_seconds` of extra frames each side. `make_rows(block)` returns one
+    row for each window of the block, not yet padded. A row is the window's input to the
+    network, such as its samples at the model's rate. A block with another number of rows
+    fails the recording.
+
     `run_batch(bounds, batch)` returns the outputs of one batch. Every batch has
     `resources.batch_size` rows: after the last window, the rows are zero. `bounds` holds
     only the real windows, so the adapter keeps only that many rows of the network's
@@ -72,9 +78,11 @@ def run_windows(
         bounds,
         width=width,
         resources=resources,
-        read_block=read_block,
-        cut_window=cut_window,
+        downmix=downmix,
+        margin_seconds=margin_seconds,
+        make_rows=make_rows,
         run_batch=run_batch,
+        owner=owner,
     )
     yield from pipeline.get_outputs()
     seconds = pipeline.seconds
@@ -82,13 +90,6 @@ def run_windows(
         f"ran {len(bounds)} windows of {path.name}: read {sum(seconds.reads):.1f} s, "
         f"model {seconds.model:.1f} s, waited for audio {seconds.waited:.1f} s"
     )
-
-
-def mix_down(frames: np.ndarray) -> np.ndarray:
-    """Return one channel as it is, or the mean of several channels in float32."""
-    if frames.shape[1] == 1:
-        return frames[:, 0]
-    return np.mean(frames, axis=1, dtype=np.float32)
 
 
 def drop_padded_rows(

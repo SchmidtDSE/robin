@@ -2,7 +2,6 @@
 
 import math
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
 from fractions import Fraction
 
 from pydantic import PositiveInt
@@ -24,18 +23,18 @@ _RUNTIME_MODULES = ("numpy", "scipy", "soundfile", "tensorflow")
 
 with explain_a_missing_runtime(OWNER, "perch", _RUNTIME_MODULES):
     import numpy as np
-    import soundfile as sf
+    import soundfile  # noqa: F401  The shared reader needs it; imported here to name the extra.
     from scipy.signal import resample_poly
     import tensorflow as tf
 
 from robin_models._adapter_support.audio_windows import (
     drop_padded_rows,
     get_window_outputs,
-    mix_down,
     refuse_unusable_logits,
     run_windows,
 )
 from robin_models._adapter_support.batch_pipeline import Bounds, WindowResources
+from robin_models._adapter_support.frame_blocks import FrameBlock
 from robin_models._adapter_support.saved_model import (
     create_saved_model_folder,
     get_signature,
@@ -122,7 +121,9 @@ class PerchModel:
         emit_embeddings: bool,
         log: Log,
     ) -> None:
-        self._geometry = recipe(card, settings).audio.geometry
+        audio = recipe(card, settings).audio
+        self._geometry = audio.geometry
+        self._downmix = audio.downmix
         self._rate = card.sample_rate
         self._width = round(card.window_duration * card.sample_rate)
         self._resources = resources
@@ -143,16 +144,43 @@ class PerchModel:
             geometry=self._geometry,
             width=self._width,
             resources=self._resources,
-            read_block=self._read_block,
-            cut_window=_cut_window,
+            downmix=self._downmix,
+            # Resampling reads far less than a second either side of a sample. So with a
+            # second of frames each side, each row equals the same samples of the whole
+            # recording resampled at once, which is how Perch's training data was resampled.
+            margin_seconds=1,
+            make_rows=self._make_rows,
             run_batch=self._run_batch,
             log=self._log,
             owner=OWNER,
         )
 
-    def _read_block(self, audio: "sf.SoundFile", bounds: Bounds) -> "_Block":
-        """Read a block at this model's rate, which the window loop does not pass."""
-        return _read_block_at_rate(audio, bounds, self._rate)
+    def _make_rows(self, block: FrameBlock) -> list["np.ndarray"]:
+        """Return each window's samples at the model's rate, not yet padded.
+
+        The block is resampled once, to float32, and each window is cut from it. At 32 kHz
+        the block is used as it is.
+        """
+        gcd = math.gcd(block.rate, self._rate)
+        up, down = self._rate // gcd, block.rate // gcd
+        samples = offset = None
+        rows = []
+        for span in block.windows:
+            first = _get_first_frame_on_grid(span.start, block.rate, gcd)
+            if samples is None:
+                # Only now that the block's first window is on the grid is block.first a
+                # multiple of down: the margin is whole seconds, and the rate is a multiple
+                # of down. So this offset is exact.
+                samples = block.frames
+                if up != down:
+                    samples = resample_poly(samples, up, down).astype(np.float32)
+                offset = block.first * up // down
+            last = span.first + span.count
+            # first is a multiple of down, so this is exact; -(-a // b) rounds up.
+            keep_from = first * up // down - offset
+            keep_to = -(-last * up // down) - offset
+            rows.append(samples[keep_from:keep_to])
+        return rows
 
     def _infer(self, batch: "np.ndarray") -> tuple["np.ndarray | None", "np.ndarray | None"]:
         """The batch's logits when there are labels, and its embeddings when asked for."""
@@ -189,70 +217,6 @@ class PerchModel:
         self._loaded = self._serving = None
 
 
-@dataclass(frozen=True)
-class _Block:
-    """A block of windows at the model's rate.
-
-    `samples[n]` is sample `offset + n` of the whole recording at the model's rate.
-    `file_rate` is the file's sample rate, and `file_frames` is the number of frames in the
-    whole file.
-    `gcd` is the greatest common divisor of the two rates, and `up / down` is their ratio.
-    """
-
-    samples: "np.ndarray"
-    offset: int
-    file_rate: int
-    file_frames: int
-    gcd: int
-    up: int
-    down: int
-
-
-def _read_block_at_rate(audio: "sf.SoundFile", bounds: Bounds, target_rate: int) -> _Block:
-    """Decode the frames of every window in `bounds` at once, mix them down, and return
-    them as a block at the model's rate.
-
-    Away from 32 kHz, the block is read with up to a second of frames either side and
-    resampled at once, with them, to float32. The polyphase filter reaches far less than a
-    second, so each sample equals the same sample of the whole recording resampled at
-    once, which is how Perch's training data was resampled.
-    """
-    rate, file_frames = audio.samplerate, audio.frames
-    gcd = math.gcd(rate, target_rate)
-    up, down = target_rate // gcd, rate // gcd
-    first = _get_first_frame_on_grid(bounds[0][0], rate, gcd)
-    last = max(min(round(end * rate), file_frames) for _, end in bounds)
-    if rate == target_rate:
-        samples, offset = mix_down(_read_frames(audio, first, last)), first
-    else:
-        context_first = max(first - rate, 0)
-        context_last = min(last + rate, file_frames)
-        decoded = mix_down(_read_frames(audio, context_first, context_last))
-        samples = resample_poly(decoded, up, down).astype(np.float32)
-        # The grid check makes context_first a multiple of down, so this is exact.
-        offset = context_first * up // down
-    return _Block(
-        samples=samples,
-        offset=offset,
-        file_rate=rate,
-        file_frames=file_frames,
-        gcd=gcd,
-        up=up,
-        down=down,
-    )
-
-
-def _cut_window(block: _Block, start: float, end: float) -> "np.ndarray":
-    """Return the window's samples at the model's rate, cut from its block and not yet padded."""
-    first = _get_first_frame_on_grid(start, block.file_rate, block.gcd)
-    last = min(round(end * block.file_rate), block.file_frames)
-    # The grid check makes first a multiple of down, so this is exact; -(-a // b) rounds up.
-    # At 32 kHz, up and down are 1, so this keeps the window's own frames.
-    keep_from = first * block.up // block.down - block.offset
-    keep_to = -(-last * block.up // block.down) - block.offset
-    return block.samples[keep_from:keep_to]
-
-
 def _get_first_frame_on_grid(start: float, rate: int, gcd: int) -> int:
     """The window's first frame, once its start is a whole 32 kHz sample as well."""
     # Checked exactly: a start that is on the grid in decimal but not in binary is refused too.
@@ -262,12 +226,6 @@ def _get_first_frame_on_grid(start: float, rate: int, gcd: int) -> int:
             f"a start must be a whole number of 1/{gcd} s steps"
         )
     return int(Fraction(start) * rate)
-
-
-def _read_frames(audio: "sf.SoundFile", first: int, last: int) -> "np.ndarray":
-    """Frames `first` to `last`, as float32 with one column per channel."""
-    audio.seek(first)
-    return audio.read(last - first, dtype="float32", always_2d=True)
 
 
 def get_constant_rows(batch: "np.ndarray") -> "np.ndarray":

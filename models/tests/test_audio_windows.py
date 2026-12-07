@@ -58,13 +58,29 @@ def write_seconds(tmp_path, seconds: int):
     return path
 
 
-def read_nothing(audio, bounds):
-    """A block reader that decodes nothing: `cut_silence` makes each window."""
-    return None
+def make_zero_rows(block):
+    return [np.zeros(RATE, dtype=np.float32) for _ in block.windows]
 
 
-def cut_silence(block, start, end):
-    return np.zeros(RATE, dtype=np.float32)
+def get_starts(block) -> list[float]:
+    return [span.start for span in block.windows]
+
+
+def get_bounds(block) -> tuple[tuple[float, float], ...]:
+    return tuple((span.start, span.end) for span in block.windows)
+
+
+def watch_reads(monkeypatch) -> list[tuple]:
+    """Record the `audio` and `bounds` of each call to the shared reader, which still runs."""
+    calls = []
+    read = batch_pipeline.read_frame_block
+
+    def read_and_record(audio, bounds, *args, **kwargs):
+        calls.append((audio, tuple(bounds)))
+        return read(audio, bounds, *args, **kwargs)
+
+    monkeypatch.setattr(batch_pipeline, "read_frame_block", read_and_record)
+    return calls
 
 
 def get_outputs_without_scores(bounds, batch):
@@ -75,8 +91,7 @@ def get_windows(
     path,
     *,
     batch_size=3,
-    read_block=read_nothing,
-    cut_window=cut_silence,
+    make_rows=make_zero_rows,
     run_batch=get_outputs_without_scores,
     log=lambda line: None,
     **resources,
@@ -87,8 +102,8 @@ def get_windows(
         geometry=GEOMETRY,
         width=RATE,
         resources=batch_pipeline.WindowResources(batch_size=batch_size, **resources),
-        read_block=read_block,
-        cut_window=cut_window,
+        downmix="mean",
+        make_rows=make_rows,
         run_batch=run_batch,
         log=log,
         owner="model test/1",
@@ -115,9 +130,9 @@ def test_read_and_model_seconds_are_counted_apart(tmp_path, monkeypatch):
     clock = FakeClock()
     monkeypatch.setattr(batch_pipeline, "perf_counter", clock)
 
-    def cut_window(block, start, end):
-        clock.now += 1
-        return cut_silence(block, start, end)
+    def make_rows(block):
+        clock.now += len(block.windows)
+        return make_zero_rows(block)
 
     def run_batch(bounds, batch):
         clock.now += 10
@@ -128,7 +143,7 @@ def test_read_and_model_seconds_are_counted_apart(tmp_path, monkeypatch):
         get_windows(
             write_seconds(tmp_path, 3),
             batch_size=2,
-            cut_window=cut_window,
+            make_rows=make_rows,
             run_batch=run_batch,
             log=lines.append,
         )
@@ -183,12 +198,12 @@ def test_windows_arrive_in_order_across_many_batches(tmp_path):
 def test_a_read_error_is_raised_after_the_windows_of_earlier_batches(tmp_path):
     failure = OSError("the disk went away")
 
-    def cut_window(block, start, end):
-        if start == 7.0:
+    def make_rows(block):
+        if 7.0 in get_starts(block):
             raise failure
-        return cut_silence(block, start, end)
+        return make_zero_rows(block)
 
-    windows = get_windows(write_seconds(tmp_path, 12), cut_window=cut_window)
+    windows = get_windows(write_seconds(tmp_path, 12), make_rows=make_rows)
     starts, raised = take_until_raised(windows)
 
     # Window 7 is in the third batch of 3, so the first two batches arrive.
@@ -213,20 +228,34 @@ def test_a_model_error_is_raised_after_the_windows_of_earlier_batches(tmp_path):
     assert not get_loop_threads()
 
 
-def test_closing_the_windows_early_stops_every_thread_and_closes_the_file(tmp_path):
-    opened = []
+@pytest.mark.parametrize("change", [-1, 1])
+def test_a_row_maker_that_gives_another_row_count_fails_after_earlier_batches(tmp_path, change):
+    def make_rows(block):
+        rows = make_zero_rows(block)
+        if get_starts(block)[0] == 6.0:
+            return rows[:change] if change < 0 else [*rows, rows[0]]
+        return rows
 
-    def read_block(audio, bounds):
-        opened.append(audio)
-        return None
+    windows = get_windows(write_seconds(tmp_path, 12), make_rows=make_rows)
+    starts, raised = take_until_raised(windows)
 
-    windows = get_windows(write_seconds(tmp_path, 30), read_block=read_block)
+    assert starts == [float(n) for n in range(6)]
+    assert isinstance(raised, ValueError)
+    assert not get_loop_threads()
+
+
+def test_closing_the_windows_early_stops_every_thread_and_closes_the_file(
+    tmp_path, monkeypatch
+):
+    reads = watch_reads(monkeypatch)
+
+    windows = get_windows(write_seconds(tmp_path, 30))
     next(windows)
     windows.close()
 
     assert not get_loop_threads()
     # Each reader has its own handle, and every one is closed.
-    assert opened and all(audio.closed for audio in opened)
+    assert reads and all(audio.closed for audio, _ in reads)
 
 
 @pytest.mark.parametrize("read_ahead_batches", [1, 4])
@@ -238,9 +267,9 @@ def test_the_reader_stays_a_bounded_number_of_batches_ahead(tmp_path, read_ahead
     reads = []
     release = threading.Event()
 
-    def cut_window(block, start, end):
-        reads.append(start)
-        return cut_silence(block, start, end)
+    def make_rows(block):
+        reads.extend(get_starts(block))
+        return make_zero_rows(block)
 
     def run_batch(bounds, batch):
         release.wait(TIMEOUT)
@@ -251,7 +280,7 @@ def test_the_reader_stays_a_bounded_number_of_batches_ahead(tmp_path, read_ahead
         batch_size=batch_size,
         read_ahead_batches=read_ahead_batches,
         read_threads=read_threads,
-        cut_window=cut_window,
+        make_rows=make_rows,
         run_batch=run_batch,
     )
     consumer = threading.Thread(target=lambda: next(windows, None))
@@ -276,10 +305,10 @@ def test_the_next_batch_is_read_while_the_model_runs(tmp_path):
     next_batch_started = threading.Event()
     waited = []
 
-    def read_block(audio, bounds):
-        if bounds[0][0] == float(batch_size):
+    def make_rows(block):
+        if get_starts(block)[0] == float(batch_size):
             next_batch_started.set()
-        return None
+        return make_zero_rows(block)
 
     def run_batch(bounds, batch):
         if bounds[0][0] == 0.0:
@@ -290,7 +319,7 @@ def test_the_next_batch_is_read_while_the_model_runs(tmp_path):
         get_windows(
             write_seconds(tmp_path, 9),
             batch_size=batch_size,
-            read_block=read_block,
+            make_rows=make_rows,
             run_batch=run_batch,
         )
     )
@@ -299,55 +328,41 @@ def test_the_next_batch_is_read_while_the_model_runs(tmp_path):
     assert waited == [True]
 
 
-def test_each_block_is_decoded_once(tmp_path):
+def test_each_block_is_decoded_once(tmp_path, monkeypatch):
     # 1 s windows in 2 s blocks: each batch of 4 is two blocks of 2.
-    blocks = []
-    cut = []
+    reads = watch_reads(monkeypatch)
+    made = []
 
-    def read_block(audio, bounds):
-        # The block's bounds are its identity, so readers on two threads cannot share one.
-        block = tuple(bounds)
-        blocks.append(block)
-        return block
-
-    def cut_window(block, start, end):
-        cut.append((block, start, end))
-        return cut_silence(block, start, end)
+    def make_rows(block):
+        made.append(get_bounds(block))
+        return make_zero_rows(block)
 
     windows = list(
         get_windows(
-            write_seconds(tmp_path, 8),
-            batch_size=4,
-            read_block_seconds=2.0,
-            read_block=read_block,
-            cut_window=cut_window,
+            write_seconds(tmp_path, 8), batch_size=4, read_block_seconds=2.0, make_rows=make_rows
         )
     )
 
     assert len(windows) == 8
     expected = [((2.0 * n, 2.0 * n + 1.0), (2.0 * n + 1.0, 2.0 * n + 2.0)) for n in range(4)]
-    assert sorted(blocks) == expected
-    # Each window is cut once, from the block that holds it.
-    assert sorted(cut) == sorted((block, *window) for block in expected for window in block)
+    assert sorted(bounds for _, bounds in reads) == expected
+    # Each window gets its row once, from the block that holds it.
+    assert sorted(made) == expected
 
 
-def test_a_block_holds_one_window_even_if_it_is_longer_than_a_block(tmp_path):
-    blocks = []
+def test_a_block_holds_one_window_even_if_it_is_longer_than_a_block(tmp_path, monkeypatch):
+    reads = watch_reads(monkeypatch)
 
-    def read_block(audio, bounds):
-        blocks.append(tuple(bounds))
-        return None
+    list(get_windows(write_seconds(tmp_path, 3), read_block_seconds=0.5))
 
-    list(get_windows(write_seconds(tmp_path, 3), read_block_seconds=0.5, read_block=read_block))
-
-    assert blocks == [((0.0, 1.0),), ((1.0, 2.0),), ((2.0, 3.0),)]
+    assert [bounds for _, bounds in reads] == [((0.0, 1.0),), ((1.0, 2.0),), ((2.0, 3.0),)]
 
 
 def test_every_batch_has_the_full_size(tmp_path):
     given = []
 
-    def cut_window(block, start, end):
-        return np.ones(RATE, dtype=np.float32)
+    def make_rows(block):
+        return [np.ones(RATE, dtype=np.float32) for _ in block.windows]
 
     def run_batch(bounds, batch):
         given.append((list(bounds), batch.copy()))
@@ -355,7 +370,7 @@ def test_every_batch_has_the_full_size(tmp_path):
 
     windows = list(
         get_windows(
-            write_seconds(tmp_path, 5), batch_size=4, cut_window=cut_window, run_batch=run_batch
+            write_seconds(tmp_path, 5), batch_size=4, make_rows=make_rows, run_batch=run_batch
         )
     )
 
@@ -389,18 +404,18 @@ def test_a_batch_the_model_has_finished_is_not_kept_alive(tmp_path, monkeypatch)
     first_batch_given = threading.Event()
     first_batch_alive = []
 
-    def cut_window(block, start, end):
-        if start == 2.0:
+    def make_rows(block):
+        if 2.0 in get_starts(block):
             # Batch 1 is being read, and the caller has every window of batch 0. So the
             # model has finished batch 0, and nothing needs its input array.
             first_batch_given.wait(TIMEOUT)
             first_batch_alive.append(tracked.arrays[0]() is not None)
-        return cut_silence(block, start, end)
+        return make_zero_rows(block)
 
     starts = []
     # One reader, so the input arrays are made in batch order.
     windows = get_windows(
-        write_seconds(tmp_path, 6), batch_size=2, cut_window=cut_window, read_threads=1
+        write_seconds(tmp_path, 6), batch_size=2, make_rows=make_rows, read_threads=1
     )
     for window in windows:
         starts.append(window.start)
@@ -423,15 +438,15 @@ def test_a_batch_read_while_the_loop_stops_is_not_kept(tmp_path, monkeypatch):
 
     monkeypatch.setattr(audio_windows, "BatchPipeline", KeptPipeline)
 
-    def read_block(audio, bounds):
-        if bounds[0][0] >= 2.0:
+    def make_rows(block):
+        if get_starts(block)[0] >= 2.0:
             # The reader finishes this batch only after the loop has started to stop.
             pipelines[0]._stop.wait(TIMEOUT)
             time.sleep(0.2)
-        return None
+        return make_zero_rows(block)
 
     windows = get_windows(
-        write_seconds(tmp_path, 6), batch_size=2, read_block=read_block, read_threads=1
+        write_seconds(tmp_path, 6), batch_size=2, make_rows=make_rows, read_threads=1
     )
     next(windows)
     windows.close()
@@ -451,19 +466,15 @@ def test_a_thread_that_fails_to_start_stops_the_threads_already_started(tmp_path
         start(thread)
 
     monkeypatch.setattr(threading.Thread, "start", start_or_fail)
-    opened = []
+    reads = watch_reads(monkeypatch)
 
-    def read_block(audio, bounds):
-        opened.append(audio)
-        return None
-
-    windows = get_windows(write_seconds(tmp_path, 30), read_block=read_block)
+    windows = get_windows(write_seconds(tmp_path, 30))
     with pytest.raises(RuntimeError) as raised:
         next(windows)
 
     assert raised.value is failure
     assert not get_loop_threads()
-    assert all(audio.closed for audio in opened)
+    assert all(audio.closed for audio, _ in reads)
 
 
 def test_a_whole_number_of_block_seconds_is_accepted():

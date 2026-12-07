@@ -1,7 +1,6 @@
 """The BirdNET v2.4 adapter. Importing this module loads TensorFlow."""
 
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
 
 from pydantic import PositiveInt
 from robin_contracts.cards import AudioGeometry, ModelCard, RunnerResampled
@@ -22,18 +21,18 @@ _RUNTIME_MODULES = ("numpy", "scipy", "soundfile", "tensorflow")
 
 with explain_a_missing_runtime(OWNER, "birdnet", _RUNTIME_MODULES):
     import numpy as np
-    import soundfile as sf
+    import soundfile  # noqa: F401  The shared reader needs it; imported here to name the extra.
     from scipy.signal import resample
     import tensorflow as tf
 
 from robin_models._adapter_support.audio_windows import (
     drop_padded_rows,
     get_window_outputs,
-    mix_down,
     refuse_unusable_logits,
     run_windows,
 )
 from robin_models._adapter_support.batch_pipeline import Bounds, WindowResources
+from robin_models._adapter_support.frame_blocks import FrameBlock
 from robin_models._adapter_support.saved_model import (
     create_saved_model_folder,
     get_signature,
@@ -153,7 +152,9 @@ class BirdnetModel:
         emit_embeddings: bool,
         log: Log,
     ) -> None:
-        self._geometry = recipe(card, settings).audio.geometry
+        audio = recipe(card, settings).audio
+        self._geometry = audio.geometry
+        self._downmix = audio.downmix
         self._rate = card.sample_rate
         self._width = round(card.window_duration * card.sample_rate)
         self._resources = resources
@@ -176,30 +177,33 @@ class BirdnetModel:
             geometry=self._geometry,
             width=self._width,
             resources=self._resources,
-            read_block=_read_block,
-            cut_window=self._cut_window,
+            downmix=self._downmix,
+            make_rows=self._make_rows,
             run_batch=self._run_batch,
             log=self._log,
             owner=OWNER,
         )
 
-    def _cut_window(self, block: "_Block", start: float, end: float) -> "np.ndarray":
-        """Return the window cut from its block and resampled, and refuse it if it is longer
+    def _make_rows(self, block: FrameBlock) -> list["np.ndarray"]:
+        """Return each window cut from its block and resampled, and refuse a window longer
         than the network takes.
 
         Each window is resampled on its own, as birdnet 0.2.12 does, so the block changes
-        only how the audio is decoded.
+        only how the audio is decoded. The block is mixed down by channel mean, as birdnet
+        0.2.12's convert_to_mono does, frame by frame, so each window gets the same samples
+        as it would mixed down alone.
         """
-        window_first, count = _get_frame_span(block.file_rate, block.file_frames, start, end)
-        at = window_first - block.first
-        window = block.samples[at : at + count]
-        window = _resample_window(window, block.file_rate, self._rate, start)
-        if len(window) > self._width:
-            raise ValueError(
-                f"{OWNER} read {len(window)} samples for the window at {start} s, "
-                f"more than the {self._width} it takes"
-            )
-        return window
+        rows = []
+        for span in block.windows:
+            window = block.get_window_frames(span)
+            window = _resample_window(window, block.rate, self._rate, span.start)
+            if len(window) > self._width:
+                raise ValueError(
+                    f"{OWNER} read {len(window)} samples for the window at {span.start} s, "
+                    f"more than the {self._width} it takes"
+                )
+            rows.append(window)
+        return rows
 
     def _infer(self, batch: "np.ndarray") -> tuple["np.ndarray | None", "np.ndarray | None"]:
         """The batch's logits when there are labels, and its embeddings when asked for."""
@@ -232,43 +236,6 @@ class BirdnetModel:
     def clean_up(self) -> None:
         """Release the loaded SavedModel, its signature and its classifier layer."""
         self._loaded = self._embeddings = self._kernel = self._bias = None
-
-
-@dataclass(frozen=True)
-class _Block:
-    """The mixed-down samples of a block of windows, from frame `first` of the file.
-
-    `file_rate` is the file's sample rate, and `file_frames` is the number of frames in the
-    whole file.
-    """
-
-    first: int
-    samples: "np.ndarray"
-    file_rate: int
-    file_frames: int
-
-
-def _read_block(audio: "sf.SoundFile", bounds: Bounds) -> _Block:
-    """Decode the frames of every window in `bounds` at once, and mix them down."""
-    rate, file_frames = audio.samplerate, audio.frames
-    spans = [_get_frame_span(rate, file_frames, start, end) for start, end in bounds]
-    first = spans[0][0]
-    last = max(window_first + count for window_first, count in spans)
-    audio.seek(first)
-    decoded = audio.read(last - first, dtype="float32", always_2d=True)
-    # mix_down averages channels as birdnet 0.2.12's convert_to_mono does, frame by frame,
-    # so mixing the block down gives each window the same samples as mixing it alone.
-    return _Block(
-        first=first, samples=mix_down(decoded), file_rate=rate, file_frames=file_frames
-    )
-
-
-def _get_frame_span(rate: int, file_frames: int, start: float, end: float) -> tuple[int, int]:
-    """Return the window's first frame and its number of frames."""
-    first = round(start * rate)
-    # The count comes from the window's length, not from its end, because rounding both
-    # ends can give one frame too many or too few.
-    return first, min(round((end - start) * rate), file_frames - first)
 
 
 def _resample_window(

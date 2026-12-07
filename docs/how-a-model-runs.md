@@ -44,7 +44,8 @@ compressed audio such as FLAC.
    CPUs that the process can use, and at least 1. In a container with a CPU limit, the
    limit counts, not the host's CPUs. Each reader opens its own handle on the file. A reader takes the next batch
    number, and decodes the batch's windows in blocks of at most `read_block_seconds`.
-   The adapter cuts each window from its block, at the model's sample rate. A batch is
+   The adapter makes each window's row from its block, such as its samples at the
+   model's sample rate. A batch is
    an array of `batch_size` rows. After the last window of the recording, the rows are
    zero, so every batch has the same shape.
 3. **Limit.** A reader must take a free slot before it takes a batch. The model thread
@@ -68,18 +69,24 @@ makes one `BatchPipeline` for each recording, after it has made the list of wind
 
 ### What an adapter gives it
 
-An adapter gives the window loop three functions. Only these three are different for
-each model:
+An adapter gives the window loop two functions. Only these two are different for each
+model:
 
-- a **block reader**, which decodes the audio of a block of windows and returns it in
-  the adapter's own form;
-- a **window cutter**, which cuts one window's samples from a block, at the model's
-  sample rate;
+- a **row maker**, which gets a block of audio and returns one row for each window of
+  the block, not yet padded. A row is what the network takes for one window, such as
+  its samples at the model's sample rate;
 - a **batch runner**, which runs the network on one batch and returns one output for
   each real window.
 
-The adapter also gives the window length in samples and its resources: `batch_size`,
-`read_threads`, `read_ahead_batches`, and `read_block_seconds`. `BatchPipeline` does the rest: it makes
+Shared code decodes each block, in `frame_blocks.py`. It reads the frames at the file's
+rate, and mixes the channels down by the card's `downmix`: the mean of the channels, or
+the first channel. It also gives each window its first frame and its number of frames.
+An adapter can ask for a margin: whole seconds of extra frames on each side of the block,
+cut at the file's start and end. Perch asks for 1 second, so that it can resample a
+block at once and get the same samples as for the whole recording.
+
+The adapter also gives the row length and its resources: `batch_size`, `read_threads`,
+`read_ahead_batches`, and `read_block_seconds`. `BatchPipeline` does the rest: it makes
 the batches, pads them, runs the threads, and keeps the windows in order.
 
 ### The threads and the queues
@@ -186,7 +193,7 @@ already. A file that cannot be read for its checksum fails its recording with
 ## OWL and the ONNX heads
 
 - **OWL** uses the window loop, but its network takes a spectrogram, not samples. So
-  its window cutter does more than the others:
+  its row maker does more than the others:
   - It makes the window's spectrogram from the window's samples. It writes no image
     file.
   - It makes the spectrogram with sox_numpy, which uses NumPy and no TensorFlow. So the
@@ -215,8 +222,10 @@ already. A file that cannot be read for its checksum fails its recording with
     that make the outputs of a batch.
   - `batch_pipeline.py` holds `BatchPipeline`, with the reader threads and the model
     thread.
+  - `frame_blocks.py` decodes a block of windows at the file's rate, mixes it down, and
+    gives each window its frames.
   - `adapter_setup.py` reads the resources, and checks the card and the files.
   - `saved_model.py` loads and checks a TensorFlow SavedModel.
 - `models/robin_models/birdnet/`, `models/robin_models/perch/`, and
-  `models/robin_models/owl/` each give the window loop its three functions: the block
-  reader, the window cutter, and the batch runner.
+  `models/robin_models/owl/` each give the window loop its two functions: the row
+  maker and the batch runner.

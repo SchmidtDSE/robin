@@ -3,7 +3,6 @@
 import math
 import os
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
 
 from pydantic import PositiveInt
 from robin_contracts.cards import AudioGeometry, ModelCard, RunnerResampled
@@ -32,7 +31,7 @@ _RUNTIME_MODULES = ("numpy", "soundfile", "tensorflow", "tf_keras", "sox_numpy")
 
 with explain_a_missing_runtime(OWNER, "owl", _RUNTIME_MODULES):
     import numpy as np
-    import soundfile as sf
+    import soundfile  # noqa: F401  The shared reader needs it; imported here to name the extra.
     import tensorflow as tf
     import tf_keras  # noqa: F401  Legacy Keras runs from it.
     # spectrogram() returns palette indices, and get_palette() returns the palette that
@@ -41,6 +40,7 @@ with explain_a_missing_runtime(OWNER, "owl", _RUNTIME_MODULES):
 
 from robin_models._adapter_support.audio_windows import get_window_outputs, run_windows
 from robin_models._adapter_support.batch_pipeline import Bounds, WindowResources
+from robin_models._adapter_support.frame_blocks import FrameBlock
 
 # What OWL does whatever its card says. sox_numpy renders at 8 kHz from the first
 # channel, resampled by soxr at its high-quality setting, and renders only full windows.
@@ -123,15 +123,6 @@ def _refuse_a_spectrogram_shape_the_network_does_not_take(card: ModelCard, netwo
         )
 
 
-@dataclass(frozen=True)
-class _Block:
-    """The first channel of a block of windows, from frame `first` of a file at `rate`."""
-
-    first: int
-    samples: "np.ndarray"
-    rate: int
-
-
 class OwlModel:
     """OWL and its loaded network, run over one recording at a time."""
 
@@ -147,7 +138,9 @@ class OwlModel:
         grays: "np.ndarray",
         log: Log,
     ) -> None:
-        self._geometry = recipe(card, settings).audio.geometry
+        audio = recipe(card, settings).audio
+        self._geometry = audio.geometry
+        self._downmix = audio.downmix
         self._shape = tuple(card.spectrogram_shape)
         # Each row of a batch holds one window's spectrogram, flattened.
         self._row_width = math.prod(self._shape)
@@ -168,42 +161,28 @@ class OwlModel:
             geometry=self._geometry,
             width=self._row_width,
             resources=self._resources,
-            read_block=self._read_block,
-            cut_window=self._cut_window,
+            downmix=self._downmix,
+            make_rows=self._make_rows,
             run_batch=self._run_batch,
             log=self._log,
             owner=OWNER,
         )
 
-    def _get_frame_span(self, rate: int, start: float) -> tuple[int, int]:
-        """Return the window's first frame and its number of frames, as sox_numpy's
-        `load_audio` counts them."""
-        return round(start * rate), round(self._geometry.window_duration * rate)
+    def _make_rows(self, block: FrameBlock) -> list["np.ndarray"]:
+        """Return each window's spectrogram as one row of the network's input values.
 
-    def _read_block(self, audio: "sf.SoundFile", bounds: Bounds) -> _Block:
-        """Decode the frames of every window in `bounds` at once, as float64, and keep the
-        first channel."""
-        rate = audio.samplerate
-        first, _ = self._get_frame_span(rate, bounds[0][0])
-        last_first, count = self._get_frame_span(rate, bounds[-1][0])
-        audio.seek(first)
-        decoded = audio.read(last_first + count - first, dtype="float64", always_2d=True)
-        return _Block(first=first, samples=np.ascontiguousarray(decoded[:, 0]), rate=rate)
-
-    def _cut_window(self, block: _Block, start: float, end: float) -> "np.ndarray":
-        """Return the window's spectrogram as one row of the network's input values.
-
-        The window is resampled on its own, as sox_numpy's `spectrogram_from_flac` does,
+        Each window is resampled on its own, as sox_numpy's `spectrogram_from_flac` does,
         so the block changes only how the audio is decoded. sox_numpy uses no TensorFlow,
         so the spectrogram is made on the CPU, in the reader thread.
         """
-        window_first, count = self._get_frame_span(block.rate, start)
-        at = window_first - block.first
-        samples = block.samples[at : at + count]
-        # A render failure raises: skipping the window would leave a hole in the recording.
-        indices = spectrogram(samples, self._shape, sample_rate=block.rate)
-        # Change each palette index to the value that the network expects.
-        return self._grays[indices].reshape(-1)
+        rows = []
+        for span in block.windows:
+            samples = block.get_window_frames(span)
+            # A render failure raises: skipping the window would leave a hole in the recording.
+            indices = spectrogram(samples, self._shape, sample_rate=block.rate)
+            # Change each palette index to the value that the network expects.
+            rows.append(self._grays[indices].reshape(-1))
+        return rows
 
     def _run_batch(self, bounds: Bounds, batch: "np.ndarray") -> Iterator[WindowOutput]:
         """Score the batch's windows, and make one output for each window.
