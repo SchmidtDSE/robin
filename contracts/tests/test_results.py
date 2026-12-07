@@ -20,6 +20,7 @@ from robin_contracts.results import (
     InferenceResult,
     RecordingCoverage,
     RecordingFailed,
+    SilentWindows,
 )
 from robin_contracts.specs import AudioSpec, Recipe, WindowGeometry
 from robin_contracts.work import PinnedFile, PinnedModel
@@ -312,6 +313,88 @@ def test_window_bounds_must_be_finite_and_ordered(first, last):
 def test_negative_counts_are_refused(overrides):
     with pytest.raises(ValidationError):
         build_coverage(**overrides)
+
+
+# --- SilentWindows ------------------------------------------------------------
+
+
+def test_overlapping_silent_windows_count_more_windows_than_ranges():
+    # Three 5 s windows with a 2.5 s hop make one range from 0 to 10.
+    silence = SilentWindows(count=3, ranges=((0.0, 10.0),))
+
+    assert silence.count == 3
+    assert silence.ranges == ((0.0, 10.0),)
+
+
+@pytest.mark.parametrize(
+    ("count", "ranges"),
+    [
+        (0, ()),
+        (1, ((5.0, 0.0),)),
+        (1, ((5.0, 5.0),)),
+        (1, ((-1.0, 5.0),)),
+        (1, ((0.0, float("inf")),)),
+        (1, ((float("nan"), 5.0),)),
+        (2, ((10.0, 15.0), (0.0, 5.0))),
+        (2, ((0.0, 6.0), (5.0, 10.0))),
+        (2, ((0.0, 5.0), (5.0, 10.0))),
+        (1, ((0.0, 5.0), (10.0, 15.0))),
+    ],
+    ids=[
+        "no ranges",
+        "reversed",
+        "empty",
+        "below zero",
+        "not finite end",
+        "not finite start",
+        "out of order",
+        "overlapping",
+        "touching",
+        "count below ranges",
+    ],
+)
+def test_silent_windows_refuse_ranges_that_cannot_be(count, ranges):
+    with pytest.raises(ValidationError):
+        SilentWindows(count=count, ranges=ranges)
+
+
+def test_coverage_accepts_silence_inside_its_window_range():
+    silence = SilentWindows(count=1, ranges=((3.0, 6.0),))
+
+    assert build_coverage(embedding_rows=1, silence=silence).silence == silence
+
+
+@pytest.mark.parametrize(
+    "ranges", [((3.0, 9.0),), ((0.0, 1.0), (5.0, 6.5))], ids=["past end", "last past end"]
+)
+def test_coverage_refuses_silence_outside_its_window_range(ranges):
+    silence = SilentWindows(count=len(ranges), ranges=ranges)
+
+    with pytest.raises(ValidationError):
+        build_coverage(silence=silence)
+
+
+def test_coverage_refuses_silence_before_its_window_range():
+    silence = SilentWindows(count=1, ranges=((0.0, 3.0),))
+
+    with pytest.raises(ValidationError):
+        build_coverage(first_window_start_s=1.0, last_window_end_s=7.0, silence=silence)
+
+
+def test_a_silent_window_is_not_also_an_embedding_row():
+    silence = SilentWindows(count=1, ranges=((3.0, 6.0),))
+
+    with pytest.raises(ValidationError):
+        build_coverage(windows_completed=2, embedding_rows=2, silence=silence)
+
+
+def test_a_recording_can_be_all_silent():
+    silence = SilentWindows(count=2, ranges=((0.0, 6.0),))
+
+    coverage = build_coverage(windows_completed=2, silence=silence)
+
+    assert coverage.silence == silence
+    assert coverage.score_rows == coverage.embedding_rows == coverage.detection_rows == 0
 
 
 # --- InferenceCompleted -------------------------------------------------------

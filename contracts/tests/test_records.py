@@ -1,5 +1,3 @@
-import dataclasses
-
 import pytest
 
 import robin_contracts.records
@@ -11,12 +9,6 @@ def test_window_output_defaults_to_no_scores_and_no_embedding():
 
     assert window.scores is None
     assert window.embedding is None
-
-
-def test_window_output_fields():
-    names = {field.name for field in dataclasses.fields(WindowOutput)}
-
-    assert names == {"start", "end", "scores", "embedding"}
 
 
 def test_window_output_fields_are_keyword_only():

@@ -76,13 +76,51 @@ class ArtifactRecord(BaseModel, frozen=True, extra="forbid"):
     rows: _Count  # a result never holds a record with zero rows
 
 
+class SilentWindows(BaseModel, frozen=True, extra="forbid"):
+    """The windows of one recording whose samples are all equal.
+
+    A silent window has no outputs. `ranges` holds the silent time, in seconds and in
+    order, with neighbouring silent windows merged into one range. `count` is the number
+    of silent windows. It is stored because the ranges do not give it: with overlapping
+    windows, one range can hold any number of windows.
+    """
+
+    count: _Count
+    ranges: tuple[tuple[_Seconds, _Seconds], ...]
+
+    @model_validator(mode="after")
+    def _validate_ranges(self) -> "SilentWindows":
+        if not self.ranges:
+            raise ValueError("silent windows have at least one range")
+        previous_end = None
+        for start, end in self.ranges:
+            if start < 0 or end <= start:
+                raise ValueError(
+                    "a silent range starts at or after zero and spans time, "
+                    f"got {start} to {end}"
+                )
+            if previous_end is not None and start <= previous_end:
+                raise ValueError(
+                    "silent ranges are in order with a gap between them; a range "
+                    f"ending at {previous_end} is followed by one starting at {start}"
+                )
+            previous_end = end
+        if self.count < len(self.ranges):
+            raise ValueError(
+                f"{len(self.ranges)} silent ranges need at least as many windows, "
+                f"got {self.count}"
+            )
+        return self
+
+
 class RecordingCoverage(BaseModel, frozen=True, extra="forbid"):
     """What one recording finished, counted in windows; rows only check them.
 
     The recording is named by its `namespace` and `value`, as in its artifact records.
     `input_checksum` is the checksum of the audio file that the engine read, so that a
     later change to the audio can be found. It is None when the input is saved
-    embeddings, which the work already pins by their checksum.
+    embeddings, which the work already pins by their checksum. `silence` is None when
+    no window was silent. A silent window counts as completed, and has no rows.
     """
 
     namespace: NonEmptyText
@@ -95,6 +133,7 @@ class RecordingCoverage(BaseModel, frozen=True, extra="forbid"):
     last_window_end_s: _Seconds | None = None
     zero_window_reason: ZeroWindowReason | None = None
     input_checksum: BytesDigest | None = None
+    silence: SilentWindows | None = None
 
     def _name(self) -> str:
         return _named(self.namespace, self.value)
@@ -141,10 +180,25 @@ class RecordingCoverage(BaseModel, frozen=True, extra="forbid"):
 
     @model_validator(mode="after")
     def _validate_embedding_row_count(self) -> "RecordingCoverage":
-        if self.embedding_rows > self.windows_completed:
+        # A silent window has no embedding, so it cannot also be an embedding row.
+        silent = self.silence.count if self.silence else 0
+        if self.embedding_rows + silent > self.windows_completed:
             raise ValueError(
-                f"recording {self._name()}: {self.embedding_rows} embedding rows from "
-                f"{self.windows_completed} completed windows"
+                f"recording {self._name()}: {self.embedding_rows} embedding rows and "
+                f"{silent} silent windows from {self.windows_completed} completed windows"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_silence_inside_window_range(self) -> "RecordingCoverage":
+        if self.silence is None:
+            return self
+        start, end = self.first_window_start_s, self.last_window_end_s
+        first, last = self.silence.ranges[0][0], self.silence.ranges[-1][1]
+        if start is None or first < start or last > end:
+            raise ValueError(
+                f"recording {self._name()}: silent time from {first} to {last} lies "
+                f"outside its window range of {start} to {end}"
             )
         return self
 
