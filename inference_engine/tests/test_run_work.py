@@ -54,6 +54,7 @@ from robin_contracts.results import (
     InferenceCompleted,
     InferenceFailure,
     InferenceResult,
+    SilentWindows,
 )
 from robin_contracts.specs import recipe
 from robin_contracts.work import (
@@ -2118,3 +2119,54 @@ def test_the_adapters_windows_are_closed_before_the_recording_goes_on(rig, case)
 
     assert rig.calls.count(("close",)) == 1
     assert rig.calls.index(("close",)) < rig.calls.index(next_call)
+
+
+# ---------------------------------------------------------------------------
+# Silent windows: no outputs, and the coverage records them.
+# ---------------------------------------------------------------------------
+
+
+def silent(position: int) -> WindowOutput:
+    start = 3.0 * position
+    return WindowOutput(start=start, end=start + 3.0, silent=True)
+
+
+def every_output() -> tuple:
+    return (
+        scores_request(),
+        embeddings_request(),
+        DetectionsRequest(
+            contract_id="robin.detections.parquet/1", policy=ThresholdPolicy(min_score=0.0)
+        ),
+    )
+
+
+def test_a_silent_window_gets_no_outputs_and_its_coverage_records_it(rig):
+    work = rig.work(outputs=every_output())
+    windows = [window(0, embedding=True), silent(1), window(2, embedding=True)]
+
+    result = success_of(rig, rig.run(work, rig.model([windows])), work)
+
+    row = result.coverage[0]
+    silence = SilentWindows(count=1, ranges=((3.0, 6.0),))
+    assert (row.windows_completed, row.score_rows, row.embedding_rows) == (3, 4, 2)
+    assert row.detection_rows == 4
+    assert row.silence == silence
+    for kind in ("scores", "embeddings", "detections"):
+        starts = {one["window_start_s"] for one in rows_of(rig, artifact(result, kind))}
+        assert starts == {0.0, 6.0}, kind
+    record = artifact(result, "embeddings")
+    with read_embeddings(published(rig, record), expected_checksum=record.checksum) as stream:
+        assert stream.silence == silence
+
+
+def test_a_recording_that_is_all_silent_is_covered_with_no_files(rig):
+    work = rig.work(outputs=every_output())
+
+    result = success_of(rig, rig.run(work, rig.model([[silent(0), silent(1)]])), work)
+
+    row = result.coverage[0]
+    assert row.windows_completed == 2
+    assert row.silence == SilentWindows(count=2, ranges=((0.0, 6.0),))
+    assert result.artifacts == ()
+    assert published_files(rig) == set()

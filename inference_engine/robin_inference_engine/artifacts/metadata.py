@@ -32,6 +32,9 @@ SOURCE_ARTIFACTS_KEY = "robin.source_artifacts"
 RECORDING_NAMESPACE_KEY = "robin.recording_namespace"
 RECORDING_VALUE_KEY = "robin.recording_value"
 RECIPE_FINGERPRINT_KEY = "robin.recipe_fingerprint"
+# Optional, in an embeddings file only. Written when the file is closed, so it is in the
+# file's key-value metadata but not in the Arrow schema written when the file was opened.
+SILENT_WINDOWS_KEY = "robin.silent_windows"
 
 _ROBIN_PREFIX = b"robin."
 

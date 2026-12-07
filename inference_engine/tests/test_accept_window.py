@@ -3,7 +3,7 @@ import math
 import numpy as np
 import pytest
 
-from robin_contracts.cards import AudioGeometry, ModelCard, RunnerResampled
+from robin_contracts.cards import AudioGeometry, HeadCard, ModelCard, RunnerResampled, model_ref
 from robin_contracts.output_contracts import ScoresRequest
 from robin_contracts.records import WindowOutput
 from robin_contracts.registry import RegistryEntry, TaxonRegistry
@@ -728,3 +728,82 @@ def test_the_boundary_keeps_its_own_copy_of_the_rows():
     starts[0], ends[0] = 3.0, 6.0
 
     boundary.accept(build_window(start=0.0, end=3.0))
+
+
+# ---------------------------------------------------------------------------
+# A silent window: its samples were all equal, so it carries nothing.
+# ---------------------------------------------------------------------------
+
+
+def silent_window(start: float = 0.0, **overrides) -> WindowOutput:
+    fields = {"start": start, "end": start + 3.0, "scores": None, "silent": True}
+    return build_window(**(fields | overrides))
+
+
+def test_a_silent_window_is_accepted_without_scores_in_a_work_that_requests_them():
+    accepted = build_boundary(scores=FULL).accept(silent_window(3.0))
+
+    assert accepted.silent
+    assert (accepted.start, accepted.end) == (3.0, 6.0)
+    assert len(accepted.scores) == 0 and len(accepted.score_indices) == 0
+    assert accepted.embedding is None
+
+
+@pytest.mark.parametrize(
+    ("starts", "code"),
+    [((0.5,), errors.WINDOW_OFF_GEOMETRY), ((3.0, 0.0), errors.WINDOW_OUT_OF_ORDER)],
+    ids=["off_the_grid", "out_of_order"],
+)
+def test_a_silent_window_is_checked_for_order_and_grid(starts, code):
+    boundary = build_boundary()
+    for start in starts[:-1]:
+        boundary.accept(silent_window(start))
+
+    with pytest.raises(errors.EngineError) as caught:
+        boundary.accept(silent_window(starts[-1]))
+
+    assert caught.value.code == code
+
+
+@pytest.mark.parametrize("request_", [FULL, None], ids=["scores_requested", "none_requested"])
+def test_a_silent_window_with_scores_is_refused(request_):
+    boundary = build_boundary(scores=request_)
+
+    with pytest.raises(errors.EngineError) as caught:
+        boundary.accept(silent_window(scores=np.array(SCORES)))
+
+    assert (caught.value.code, caught.value.stage) == (
+        errors.SILENT_WINDOW_HAS_OUTPUTS,
+        errors.ACCEPT_WINDOW,
+    )
+
+
+def test_a_silent_window_with_an_embedding_is_refused():
+    boundary = build_boundary(expect_embeddings=True)
+
+    with pytest.raises(errors.EngineError) as caught:
+        boundary.accept(silent_window(embedding=build_embedding()))
+
+    assert caught.value.code == errors.SILENT_WINDOW_HAS_OUTPUTS
+
+
+def test_a_silent_window_from_a_head_is_refused():
+    head = HeadCard(
+        model_name="test-head",
+        model_version="1",
+        runtime="test-runtime",
+        backbone=model_ref(build_card()),
+        embedding_dim=4,
+        min_detection_threshold=0.0,
+        score_domain="sigmoid",
+        taxa_registry_digest=REGISTRY_DIGEST,
+    )
+    boundary = expecting_rows(build_boundary(card=head))
+
+    with pytest.raises(errors.EngineError) as caught:
+        boundary.accept(silent_window(0.0))
+
+    assert (caught.value.code, caught.value.stage) == (
+        errors.SILENT_HEAD_WINDOW,
+        errors.ACCEPT_WINDOW,
+    )

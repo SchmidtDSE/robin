@@ -17,6 +17,7 @@ from robin_contracts.cards import (
     model_ref,
 )
 from robin_contracts.output_contracts import EmbeddingsRequest
+from robin_contracts.results import SilentWindows
 from robin_contracts.specs import AudioSpec, Recipe
 from robin_contracts.work import (
     REGISTRY_ROLE,
@@ -174,7 +175,14 @@ def build_window(
 
 
 def write_artifact(
-    path, windows, *, metadata=None, dim=DIM, source_dtype="float32", storage_dtype="float32"
+    path,
+    windows,
+    *,
+    metadata=None,
+    dim=DIM,
+    source_dtype="float32",
+    storage_dtype="float32",
+    silence=None,
 ):
     header = metadata or build_metadata(
         dim=dim, source_dtype=source_dtype, storage_dtype=storage_dtype
@@ -184,7 +192,7 @@ def write_artifact(
     ) as writer:
         for window in windows:
             writer.write(window)
-        return writer.close()
+        return writer.close(silence)
 
 
 def write_raw_file(path, schema, batches=()):
@@ -1123,3 +1131,69 @@ def test_a_reader_accepts_additional_columns(tmp_path):
 
     with read_embeddings(path, expected_checksum=checksum) as stream:
         assert [row for batch in stream.batches for row in batch.to_pylist()] == rows
+
+
+# --- silent windows ---------------------------------------------------------
+
+
+def silent_window(start: float) -> AcceptedWindow:
+    return AcceptedWindow(
+        recording=SOUNDHUB_42,
+        start=start,
+        end=start + 5.0,
+        scores=np.empty(0),
+        score_indices=np.empty(0, dtype=np.intp),
+        embedding=None,
+        silent=True,
+    )
+
+
+def test_the_reader_returns_the_silent_windows_the_writer_wrote(tmp_path):
+    silence = SilentWindows(count=1, ranges=((5.0, 10.0),))
+    windows = [build_window(0.0), silent_window(5.0), build_window(10.0)]
+
+    staged = write_artifact(tmp_path / "embeddings.parquet", windows, silence=silence)
+
+    with read_embeddings(staged.path, expected_checksum=staged.checksum) as stream:
+        assert stream.silence == silence
+        rows = [row for batch in stream.batches for row in batch.to_pylist()]
+    assert [row["window_start_s"] for row in rows] == [0.0, 10.0]
+    assert staged.rows == 2
+
+
+def test_a_file_with_no_silent_window_has_no_silence_key(tmp_path):
+    staged = write_artifact(tmp_path / "embeddings.parquet", [build_window()])
+
+    with read_embeddings(staged.path, expected_checksum=staged.checksum) as stream:
+        assert stream.silence is None
+    assert b"robin.silent_windows" not in pq.ParquetFile(staged.path).metadata.metadata
+
+
+def write_with_silence_value(path: Path, value: str) -> str:
+    """A valid file whose silence key, added when the file is closed, holds `value`."""
+    schema = embeddings_schema(DIM, "float32").with_metadata(build_metadata())
+    vectors = pa.FixedSizeListArray.from_arrays(pa.array(np.arange(DIM, dtype=np.float32)), DIM)
+    table = pa.table(
+        {"window_start_s": [0.0], "window_end_s": [5.0], "embedding": vectors}, schema=schema
+    )
+    with pq.ParquetWriter(path, schema) as writer:
+        writer.write_table(table)
+        writer.add_key_value_metadata({"robin.silent_windows": value})
+    return checksum_file(path)
+
+
+@pytest.mark.parametrize(
+    "value", ["not json", '{"count": 0, "ranges": []}'], ids=["not_json", "not_silent_windows"]
+)
+def test_a_silence_key_that_does_not_parse_is_refused(tmp_path, value):
+    path = tmp_path / "embeddings.parquet"
+    checksum = write_with_silence_value(path, value)
+
+    with pytest.raises(errors.EngineError) as caught:
+        with read_embeddings(path, expected_checksum=checksum):
+            pass
+
+    assert (caught.value.code, caught.value.stage) == (
+        errors.ARTIFACT_MALFORMED,
+        errors.READ_INPUT_ARTIFACT,
+    )

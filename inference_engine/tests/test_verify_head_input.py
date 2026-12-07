@@ -18,6 +18,7 @@ from robin_contracts.cards import (
     model_ref,
 )
 from robin_contracts.output_contracts import EmbeddingsRequest
+from robin_contracts.results import SilentWindows
 from robin_contracts.specs import recipe
 from robin_contracts.work import (
     AudioInput,
@@ -110,6 +111,7 @@ def write_embeddings(
     recording: RecordingRef = RECORDING,
     rows: int = 3,
     header: Mapping[str, str | None] | None = None,
+    silence: SilentWindows | None = None,
 ) -> np.ndarray:
     """Write `rows` windows as the backbone would, then set (or, for None, drop) each
     `header` value. Returns the vectors given to the writer."""
@@ -141,7 +143,7 @@ def write_embeddings(
                     embedding=vector,
                 )
             )
-        writer.close()
+        writer.close(silence)
     if header:
         rewrite_header(path, header)
     return vectors
@@ -330,14 +332,15 @@ def test_a_float32_file_is_read_as_stored(tmp_path):
         path, card=HEAD, recording=naming(path), recipe_fingerprint=FINGERPRINT
     )
 
-    assert given.kind == "embeddings"
-    assert given.starts.dtype == np.float64 and given.ends.dtype == np.float64
-    assert np.array_equal(given.starts, starts)
-    assert np.array_equal(given.ends, ends)
-    assert given.values.dtype == np.float32
-    assert given.values.shape == (3, DIM)
-    assert given.values.flags["C_CONTIGUOUS"]
-    assert np.array_equal(given.values, stored)
+    assert given.embeddings.kind == "embeddings"
+    assert given.embeddings.starts.dtype == np.float64
+    assert given.embeddings.ends.dtype == np.float64
+    assert np.array_equal(given.embeddings.starts, starts)
+    assert np.array_equal(given.embeddings.ends, ends)
+    assert given.embeddings.values.dtype == np.float32
+    assert given.embeddings.values.shape == (3, DIM)
+    assert given.embeddings.values.flags["C_CONTIGUOUS"]
+    assert np.array_equal(given.embeddings.values, stored)
 
 
 def test_a_float16_file_is_widened_to_float32_exactly(tmp_path):
@@ -355,9 +358,9 @@ def test_a_float16_file_is_widened_to_float32_exactly(tmp_path):
         recipe_fingerprint=recipe(narrow, {}).id,
     )
 
-    assert given.values.dtype == np.float32
-    assert given.values.flags["C_CONTIGUOUS"]
-    assert np.array_equal(given.values, stored.astype(np.float32))
+    assert given.embeddings.values.dtype == np.float32
+    assert given.embeddings.values.flags["C_CONTIGUOUS"]
+    assert np.array_equal(given.embeddings.values, stored.astype(np.float32))
 
 
 def test_every_row_of_a_file_written_in_several_batches_is_read_in_order(
@@ -373,8 +376,8 @@ def test_every_row_of_a_file_written_in_several_batches_is_read_in_order(
         path, card=HEAD, recording=naming(path), recipe_fingerprint=FINGERPRINT
     )
 
-    assert np.array_equal(given.values, written)
-    assert np.array_equal(given.starts, 3.0 * np.arange(7))
+    assert np.array_equal(given.embeddings.values, written)
+    assert np.array_equal(given.embeddings.starts, 3.0 * np.arange(7))
 
 
 def test_reading_leaves_the_file_unchanged(tmp_path):
@@ -387,3 +390,34 @@ def test_reading_leaves_the_file_unchanged(tmp_path):
     )
 
     assert checksum_file(path) == before
+
+
+def test_the_silent_windows_of_the_file_are_read_with_its_rows(tmp_path):
+    path = tmp_path / "embeddings.parquet"
+    silence = SilentWindows(count=2, ranges=((9.0, 15.0),))
+    write_embeddings(path, silence=silence)
+
+    given = read_head_input(
+        path, card=HEAD, recording=naming(path), recipe_fingerprint=FINGERPRINT
+    )
+
+    assert given.silence == silence
+    assert np.array_equal(given.embeddings.starts, [0.0, 3.0, 6.0])
+
+
+def test_a_file_with_no_silent_window_gives_no_silence(tmp_path):
+    path = tmp_path / "embeddings.parquet"
+    write_embeddings(path)
+
+    given = read_head_input(
+        path, card=HEAD, recording=naming(path), recipe_fingerprint=FINGERPRINT
+    )
+
+    assert given.silence is None
+
+
+def test_a_file_whose_silence_does_not_parse_fails_its_recording(tmp_path):
+    path = tmp_path / "embeddings.parquet"
+    write_embeddings(path, header={"robin.silent_windows": "not json"})
+
+    assert refusal(path).code == errors.ARTIFACT_MALFORMED

@@ -44,7 +44,7 @@ from robin_contracts.protocols import JsonScalar, ModelContext
 from robin_contracts.inputs import Embeddings
 from robin_contracts.layout import artifact_path
 from robin_contracts.records import WindowOutput
-from robin_contracts.results import InferenceCompleted
+from robin_contracts.results import InferenceCompleted, SilentWindows
 from robin_contracts.specs import recipe
 from robin_contracts.work import InferenceWork, InputArtifact, RecordingRef
 from robin_inference_engine import errors
@@ -135,23 +135,26 @@ def run_backbone(
     directory: Path,
     card: ModelCard = BACKBONE,
     settings: Mapping[str, JsonScalar] | None = None,
+    script: list[list[WindowOutput]] | None = None,
 ) -> tuple[InferenceWork, InferenceCompleted]:
     """A backbone work that writes a scores and an embeddings file for each of ROWS'
-    recordings."""
+    recordings, or for each recording of `script`."""
     settings = settings or {}
     calls: CallLog = []
     build = WorkBuilder(directory / "inputs", card)
-    recordings = tuple(build.recording(str(n)) for n in range(len(ROWS)))
+    count = len(script) if script is not None else len(ROWS)
+    recordings = tuple(build.recording(str(n)) for n in range(count))
     work = build.work(
         recordings,
         settings=settings,
         outputs=(scores_request(), EmbeddingsRequest(contract_id="robin.embeddings.parquet/1")),
     )
     hop = HOP - settings.get("window_overlap", 0.0)
-    script = [
-        [backbone_window(n, row, card.embedding_dim, hop) for row in range(rows)]
-        for n, rows in enumerate(ROWS)
-    ]
+    if script is None:
+        script = [
+            [backbone_window(n, row, card.embedding_dim, hop) for row in range(rows)]
+            for n, rows in enumerate(ROWS)
+        ]
     model = ScriptedModel(script=script, calls=calls)
     with installed_factory(directory, model_ref(card).id, lambda context: model):
         result = run_work(
@@ -193,12 +196,13 @@ class HeadRig:
         head: HeadCard = HEAD,
         backbone: ModelCard = BACKBONE,
         backbone_settings: Mapping[str, JsonScalar] | None = None,
+        backbone_script: list[list[WindowOutput]] | None = None,
     ) -> None:
         self.tmp_path = tmp_path
         self.calls: CallLog = []
         self.contexts: list[ModelContext] = []
         self.backbone_work, self.backbone_result = run_backbone(
-            tmp_path / "backbone", backbone, backbone_settings
+            tmp_path / "backbone", backbone, backbone_settings, backbone_script
         )
         self.build = WorkBuilder(tmp_path / "head", head, registry_csv=HEAD_REGISTRY_CSV)
         self.destination = tmp_path / "head-published"
@@ -679,3 +683,22 @@ def test_a_head_published_at_its_backbones_destination_is_refused(rig, tmp_path)
         ("create", "scores", "test", "1"),
     ]
     assert (tmp_path / "backbone" / "published" / artifact_path("scores", "test", "0")).exists()
+
+
+def test_a_head_inherits_the_silent_windows_of_its_backbone(tmp_path):
+    silent = WindowOutput(start=HOP, end=2 * HOP, silent=True)
+    rig = HeadRig(
+        tmp_path,
+        backbone_script=[[backbone_window(0, 0), silent, backbone_window(0, 2)]],
+    )
+    backbone = rig.backbone_result.coverage[0]
+    work = rig.work()
+
+    result = rig.run(work)
+
+    assert isinstance(result, InferenceCompleted), result
+    head = result.coverage[0]
+    assert head.silence == backbone.silence == SilentWindows(count=1, ranges=((3.0, 6.0),))
+    assert head.windows_completed == backbone.windows_completed == 3
+    assert (head.first_window_start_s, head.last_window_end_s) == (0.0, 9.0)
+    assert head.score_rows == 2

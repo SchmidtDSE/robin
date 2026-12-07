@@ -38,7 +38,8 @@ class AcceptedWindow:
 
     `recording` is the recording that was open when the window arrived. `scores` holds
     the kept scores as float64, and `score_indices` their positions in the registry.
-    Both are empty when the work requested no scores.
+    Both are empty when the work requested no scores. A `silent` window has no scores
+    and no embedding.
     """
 
     recording: RecordingRef
@@ -47,6 +48,7 @@ class AcceptedWindow:
     scores: np.ndarray
     score_indices: np.ndarray
     embedding: np.ndarray | None
+    silent: bool = False
 
 
 class AcceptanceBoundary:
@@ -141,6 +143,8 @@ class AcceptanceBoundary:
         self._check_order(window)
         self._check_geometry(window)
         self._check_within_recording(window)
+        if window.silent:
+            return self._accept_silent(window)
         # A model that cannot skip its scores may return them when none are wanted. That
         # is not a defect: they are dropped before any score check applies.
         if self._scores is None:
@@ -160,6 +164,36 @@ class AcceptanceBoundary:
             scores=scores,
             score_indices=positions,
             embedding=None if window.embedding is None else window.embedding.copy(),
+        )
+
+    def _accept_silent(self, window: WindowOutput) -> AcceptedWindow:
+        """Accept a window the adapter marked silent, which must carry nothing."""
+        # A head has no audio, so it has no silent window of its own. One here would take
+        # the place of a row that has an embedding.
+        if isinstance(self._card, HeadCard):
+            raise self._refuse(
+                errors.SILENT_HEAD_WINDOW,
+                window,
+                "a head cannot mark a window silent; its input rows all have embeddings",
+            )
+        # Refused even when the work requested no scores: an adapter that marks a window
+        # silent and also scores it has a defect.
+        if window.scores is not None or window.embedding is not None:
+            raise self._refuse(
+                errors.SILENT_WINDOW_HAS_OUTPUTS,
+                window,
+                "a silent window carries no scores and no embedding",
+            )
+        self._last_start = window.start
+        self._accepted += 1
+        return AcceptedWindow(
+            recording=self._open(),
+            start=window.start,
+            end=window.end,
+            scores=_NO_SCORES,
+            score_indices=_NO_POSITIONS,
+            embedding=None,
+            silent=True,
         )
 
     def _open(self) -> RecordingRef:

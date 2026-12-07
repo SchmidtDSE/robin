@@ -33,6 +33,8 @@ MALFORMED_EMBEDDING = "malformed_embedding"
 EMBEDDING_NOT_FINITE = "embedding_not_finite"
 WINDOW_OUT_OF_ORDER = "window_out_of_order"
 HEAD_WINDOWS_DISAGREE_WITH_INPUT = "head_windows_disagree_with_input"
+SILENT_WINDOW_HAS_OUTPUTS = "silent_window_has_outputs"
+SILENT_HEAD_WINDOW = "silent_head_window"
 
 ACCEPT_WINDOW_FAILURES = (
     WINDOW_BOUNDS_INVALID,
@@ -46,6 +48,8 @@ ACCEPT_WINDOW_FAILURES = (
     EMBEDDING_NOT_FINITE,
     WINDOW_OUT_OF_ORDER,
     HEAD_WINDOWS_DISAGREE_WITH_INPUT,
+    SILENT_WINDOW_HAS_OUTPUTS,
+    SILENT_HEAD_WINDOW,
 )
 
 

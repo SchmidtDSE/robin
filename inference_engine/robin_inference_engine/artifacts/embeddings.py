@@ -16,9 +16,11 @@ from typing import get_args
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+from pydantic import ValidationError
 
 from robin_contracts.canonical import checksum_file
 from robin_contracts.output_contracts import EmbeddingsContractId
+from robin_contracts.results import SilentWindows
 from robin_contracts.work import RecordingRef
 from robin_inference_engine import errors
 from robin_inference_engine.accept_window import AcceptedWindow
@@ -29,6 +31,7 @@ from robin_inference_engine.artifacts.metadata import (
     EMBEDDING_STORAGE_DTYPE_KEY,
     REGISTRY_KEYS,
     REQUIRED_KEYS,
+    SILENT_WINDOWS_KEY,
     decode_metadata,
     require_metadata_keys,
 )
@@ -36,6 +39,7 @@ from robin_inference_engine.artifacts.staging import (
     StagedArtifact,
     get_single_field,
     invalid_schema_error,
+    malformed_error,
     open_parquet,
     read_batches,
     require_checksum,
@@ -137,8 +141,12 @@ class EmbeddingsWriter:
         if self._pending_rows >= self._batch_rows:
             self._flush()
 
-    def close(self) -> StagedArtifact:
-        """Finish the file and stage it. The file stays on disk."""
+    def close(self, silence: SilentWindows | None = None) -> StagedArtifact:
+        """Finish the file and stage it. The file stays on disk.
+
+        `silence` is the recording's silent windows, which have no rows. It is written
+        to the file's key-value metadata. A file with no silent window has no such key.
+        """
         if self._closed:
             raise RuntimeError(f"{self._path.name} has already been closed")
         if self._writer is None:
@@ -146,6 +154,10 @@ class EmbeddingsWriter:
             # checksum staged here would describe a file that was never finished.
             raise RuntimeError(f"{self._path.name} was released before it was closed")
         self._flush()
+        if silence is not None:
+            self._writer.add_key_value_metadata(
+                {SILENT_WINDOWS_KEY: silence.model_dump_json()}
+            )
         self._release()
         self._closed = True
         return StagedArtifact(
@@ -226,10 +238,14 @@ class EmbeddingsWriter:
 
 @dataclass(frozen=True, slots=True)
 class EmbeddingsStream:
-    """The header of a verified artifact, and an iterator over its rows on disk."""
+    """The header of a verified artifact, and an iterator over its rows on disk.
+
+    `silence` is the recording's silent windows, which have no rows, or None.
+    """
 
     metadata: Mapping[str, str]
     batches: Iterator[pa.RecordBatch]
+    silence: SilentWindows | None
 
 
 @contextmanager
@@ -253,7 +269,24 @@ def read_embeddings(path: Path, *, expected_checksum: str) -> Iterator[Embedding
         yield EmbeddingsStream(
             metadata=metadata,
             batches=read_batches(file, path.name, batch_rows=rows),
+            silence=_read_silence(file, path.name),
         )
+
+
+def _read_silence(file: pq.ParquetFile, name: str) -> SilentWindows | None:
+    """Return the silent windows in the file's key-value metadata, or None.
+
+    The key is added when the file is closed, so it is not in `schema_arrow`.
+    """
+    raw = (file.metadata.metadata or {}).get(SILENT_WINDOWS_KEY.encode("utf-8"))
+    if raw is None:
+        return None
+    try:
+        return SilentWindows.model_validate_json(raw)
+    except ValidationError as exc:
+        raise malformed_error(
+            f"{name}: {SILENT_WINDOWS_KEY} does not hold valid silent windows: {exc}"
+        ) from exc
 
 
 def _verified_header(schema: pa.Schema) -> dict[str, str]:

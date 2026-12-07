@@ -3,6 +3,7 @@ and the recording before any of its rows is read."""
 
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
 
@@ -11,6 +12,7 @@ import pyarrow as pa
 
 from robin_contracts.cards import HeadCard
 from robin_contracts.inputs import Embeddings
+from robin_contracts.results import SilentWindows
 from robin_contracts.work import RecordingRef
 from robin_inference_engine import errors
 from robin_inference_engine.artifacts.embeddings import read_embeddings
@@ -24,6 +26,18 @@ from robin_inference_engine.artifacts.metadata import (
 )
 
 T = TypeVar("T")
+
+
+@dataclass(frozen=True, slots=True)
+class HeadInput:
+    """One recording's checked embedding rows, and the backbone's silent windows.
+
+    The silent windows have no rows, so the head never runs on them. `silence` is None
+    when the backbone found none.
+    """
+
+    embeddings: Embeddings
+    silence: SilentWindows | None
 
 
 def verify_head_input(
@@ -88,8 +102,9 @@ def verify_head_input(
 
 def read_head_input(
     path: Path, *, card: HeadCard, recording: RecordingRef, recipe_fingerprint: str
-) -> Embeddings:
-    """The recording's vectors as stored, widened to float32, one row per window.
+) -> HeadInput:
+    """Return the recording's vectors as stored, widened to float32, one row per window,
+    and the silent windows the file records.
 
     The file's bytes, schema and header are checked before any row is read.
     """
@@ -101,7 +116,9 @@ def read_head_input(
         )
         verify_head_input(stream.metadata, card, recording, recipe_fingerprint)
         batches = _read_for_recording(lambda: list(stream.batches), recording)
-    return _copy_rows(batches, card.embedding_dim)
+    return HeadInput(
+        embeddings=_copy_rows(batches, card.embedding_dim), silence=stream.silence
+    )
 
 
 def _require(

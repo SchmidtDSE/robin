@@ -12,7 +12,7 @@ from robin_contracts.output_contracts import (
 )
 from robin_contracts.layout import FILE_NAMES
 from robin_contracts.registry import TaxonRegistry
-from robin_contracts.results import ArtifactContractId
+from robin_contracts.results import ArtifactContractId, SilentWindows
 from robin_contracts.specs import Recipe
 from robin_contracts.work import REGISTRY_ROLE, InferenceWork, RecordingRef
 from robin_inference_engine.accept_window import AcceptedWindow
@@ -197,13 +197,17 @@ class _WindowWriters:
         for writer in self._writers:
             writer.write(window)
 
-    def finish(self) -> tuple[StagedArtifact, ...]:
+    def finish(self, silence: SilentWindows | None) -> tuple[StagedArtifact, ...]:
         """Finish every file, and keep only those holding rows.
 
+        `silence` is the recording's silent windows, which the embeddings file records.
         A recording with no rows of a kind has no file, so an empty one is deleted here
         and never reaches the writer port.
         """
-        staged = tuple(writer.close() for writer in self._writers)
+        staged = tuple(
+            writer.close(silence) if isinstance(writer, EmbeddingsWriter) else writer.close()
+            for writer in self._writers
+        )
         for empty in (one for one in staged if not one.rows):
             empty.path.unlink()
         return tuple(one for one in staged if one.rows)

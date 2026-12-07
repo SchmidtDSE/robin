@@ -35,6 +35,7 @@ from robin_contracts.results import (
     InferenceFailure,
     InferenceResult,
     RecordingFailed,
+    SilentWindows,
     ZeroWindowReason,
 )
 from robin_contracts.specs import Recipe, WindowGeometry, recipe, window_count
@@ -409,7 +410,9 @@ class _RecordingProcessor:
             expect_embeddings=embeddings_request(work) is not None,
         )
         self._coverage = CoverageBuilder(
-            work.recordings, count_score_rows=scores_request(work) is not None
+            work.recordings,
+            hop=recipe.audio.geometry.hop,
+            count_score_rows=scores_request(work) is not None,
         )
         # `top_k` needs each label's rank. It is computed once for the work.
         self._label_rank = get_label_rank(registry) if registry is not None else None
@@ -459,13 +462,17 @@ class _RecordingProcessor:
         seconds = _StageSeconds()
         with _Cleanup(self._context.log) as cleanup:
             fetched = self._take_input(position, recording, cleanup, seconds)
-            model_input = self._prepare_input(recording, fetched.path)
+            model_input, inherited_silence = self._prepare_input(recording, fetched.path)
             with _report_local_write_errors(recording):
                 window_files = self._run_model(position, recording, model_input, seconds)
                 detections = self._stage_detections(window_files.files, seconds)
                 to_publish = self._outputs.drop_unpublished_scores(window_files.files)
             self._end_coverage(
-                recording, window_files.accepted_windows, detections, fetched.checksum
+                recording,
+                window_files.accepted_windows,
+                detections,
+                fetched.checksum,
+                inherited_silence,
             )
             self._records += self._publish_files((*to_publish, *detections), seconds)
         self._log_recording(recording, window_files.accepted_windows, seconds)
@@ -487,19 +494,23 @@ class _RecordingProcessor:
         cleanup.add(f"after_recording for recording {name}", self._model.after_recording)
         return fetched
 
-    def _prepare_input(self, recording: RecordingRef, path: Path) -> Input:
-        """Return the audio as fetched, or for a head, the recording's checked embeddings.
+    def _prepare_input(
+        self, recording: RecordingRef, path: Path
+    ) -> tuple[Input, SilentWindows | None]:
+        """Return the audio as fetched, or for a head, the recording's checked embeddings
+        and the backbone's silent windows.
 
         A head's windows must then be exactly the rows it is given.
         """
         card = self._context.work.model.card
         if not isinstance(card, HeadCard):
-            return AudioClip(path=path)
-        embeddings = read_head_input(
+            return AudioClip(path=path), None
+        head_input = read_head_input(
             path, card=card, recording=recording, recipe_fingerprint=self._recipe.id
         )
+        embeddings = head_input.embeddings
         self._boundary.expect_windows(embeddings.starts, embeddings.ends)
-        return embeddings
+        return embeddings, head_input.silence
 
     def _end_coverage(
         self,
@@ -507,7 +518,10 @@ class _RecordingProcessor:
         accepted_windows: int,
         detections: tuple[StagedArtifact, ...],
         input_checksum: str | None,
+        inherited_silence: SilentWindows | None,
     ) -> None:
+        if inherited_silence is not None:
+            self._coverage.add_inherited_silence(inherited_silence)
         reason = (
             None
             if accepted_windows
@@ -545,7 +559,7 @@ class _RecordingProcessor:
         ):
             accepted = self._write_windows(recording, model_input, writers.write, seconds)
             self._boundary.end_recording()
-            files = writers.finish()
+            files = writers.finish(self._coverage.get_silence())
         # The adapter's calls ran inside the engine's block. The engine time leaves them out.
         seconds.engine -= seconds.adapter
         return _StagedWindowFiles(files=files, accepted_windows=accepted)
