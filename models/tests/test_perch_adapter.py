@@ -802,13 +802,80 @@ def test_a_window_of_one_16_bit_step_is_scaled_to_a_peak_of_0_25(runtime, tmp_pa
 
 
 @pytest.mark.parametrize("value", [0.0, 0.1], ids=["zeros", "constant_0_1"])
-def test_a_silent_or_constant_window_reaches_the_model_as_zeros(runtime, tmp_path, value):
-    model = runtime.adapter.build(perch_context(tmp_path))
+def test_a_constant_window_reaches_the_model_as_zeros_and_is_yielded_silent(
+    runtime, tmp_path, value
+):
+    model = runtime.adapter.build(perch_context(tmp_path, emit_embeddings=True))
     samples = np.full(WINDOW, value, dtype=np.float32)
     [window] = run(model, write_audio(tmp_path / "a.wav", samples, 32000))
     [call] = runtime.serving_calls()
     assert np.array_equal(call.values[0], np.zeros(WINDOW, dtype=np.float32))
-    assert np.isfinite(window.scores).all()
+    assert window.silent
+    assert (window.scores, window.embedding) == (None, None)
+    assert (window.start, window.end) == (0.0, 5.0)
+
+
+def test_the_other_windows_of_a_batch_with_a_silent_one_keep_their_outputs_in_order(
+    runtime, tmp_path
+):
+    samples = noise(3 * WINDOW)
+    samples[WINDOW : 2 * WINDOW] = 0.0
+    path = write_audio(tmp_path / "a.wav", samples, 32000)
+
+    def run_in_batches_of(size):
+        resources = {"batch_size": size}
+        context = perch_context(tmp_path, emit_embeddings=True, resources=resources)
+        return run(runtime.adapter.build(context), path)
+
+    together = run_in_batches_of(4)
+    apart = run_in_batches_of(1)
+    assert [window.silent for window in together] == [False, True, False]
+    for one, alone in zip(together, apart, strict=True):
+        assert (one.start, one.end, one.silent) == (alone.start, alone.end, alone.silent)
+        if not one.silent:
+            assert np.array_equal(one.scores, alone.scores)
+            assert np.array_equal(one.embedding, alone.embedding)
+    # Element 0 of a fake embedding is the window's mean, so it tells the windows apart.
+    assert together[0].embedding[0] != together[2].embedding[0]
+
+
+@pytest.mark.parametrize(
+    ("tail", "silent"), [(0.0, True), (0.1, False)], ids=["zeros", "constant_0_1"]
+)
+def test_a_padded_last_window_is_silent_only_if_its_row_with_padding_is_constant(
+    runtime, tmp_path, tail, silent
+):
+    samples = np.concatenate([noise(WINDOW), np.full(1000, tail, dtype=np.float32)])
+    model = runtime.adapter.build(perch_context(tmp_path))
+
+    first, last = run(model, write_audio(tmp_path / "a.wav", samples, 32000))
+
+    assert not first.silent
+    assert last.silent is silent
+    assert (last.scores is None) is silent
+
+
+def test_a_quiet_window_that_is_not_constant_is_not_silent(runtime, tmp_path):
+    samples = np.zeros(WINDOW, dtype=np.float32)
+    samples[WINDOW // 2] = np.float32(1 / 32768)
+    model = runtime.adapter.build(perch_context(tmp_path))
+
+    [window] = run(model, write_audio(tmp_path / "a.wav", samples, 32000))
+
+    assert not window.silent
+    assert window.scores is not None
+
+
+@pytest.mark.parametrize("value", [None, 0.0], ids=["noise", "silent"])
+def test_a_batch_with_fewer_windows_than_rows_marks_only_its_windows(
+    runtime, tmp_path, value
+):
+    samples = noise(2 * WINDOW) if value is None else np.zeros(2 * WINDOW, dtype=np.float32)
+    context = perch_context(tmp_path, resources={"batch_size": 4})
+
+    windows = run(runtime.adapter.build(context), write_audio(tmp_path / "a.wav", samples, 32000))
+
+    assert [window.silent for window in windows] == [value is not None] * 2
 
 
 def test_a_constant_window_with_one_sample_changed_is_scaled(runtime, tmp_path):

@@ -130,17 +130,26 @@ def get_window_outputs(
     bounds: Bounds,
     scores: np.ndarray | None,
     embeddings: np.ndarray | None,
+    silent: np.ndarray | None = None,
 ) -> Iterator[WindowOutput]:
     """Yield one output for each window of a batch, in order.
 
     `scores` is the batch's (windows, labels) array, or None when there are no labels.
     Each window's scores are one row of it, in registry order; the engine copies the
-    row. `embeddings` is None when none were asked for.
+    row. `embeddings` is None when none were asked for. `silent` marks, for each window,
+    whether its samples were all equal. A silent window is yielded with `silent=True`
+    and no scores or embedding.
     """
     score_rows = [None] * len(bounds) if scores is None else list(scores)
     embedding_rows = [None] * len(bounds) if embeddings is None else list(embeddings)
+    silent_rows = [False] * len(bounds) if silent is None else list(silent)
     # The adapters refuse a wrong row count first. strict guards any other caller.
-    for (start, end), row, embedding in zip(bounds, score_rows, embedding_rows, strict=True):
+    for (start, end), row, embedding, is_silent in zip(
+        bounds, score_rows, embedding_rows, silent_rows, strict=True
+    ):
+        if is_silent:
+            yield WindowOutput(start=start, end=end, silent=True)
+            continue
         # Each window gets its own copy, so no two share the batch's memory.
         embedding = None if embedding is None else embedding.copy()
         yield WindowOutput(start=start, end=end, scores=row, embedding=embedding)

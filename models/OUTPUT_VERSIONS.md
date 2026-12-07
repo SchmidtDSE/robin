@@ -59,6 +59,37 @@ models are in the table's order.
 - **Outputs:** none before.
 - **Old outputs:** none before.
 
+## model:perch/v1p8 version 3
+
+- **Date:** 2026-12-07
+- **Commit:** the commit that adds this entry.
+- **Cause:** the adapter. It now marks a window silent when its samples are all equal,
+  on the raw row before normalisation, with no amplitude threshold. A silent window gets
+  no scores, no embedding and no detections. The recording's coverage records the
+  silent windows: their count, and their time ranges with neighbouring windows merged.
+  A quiet window that is not constant is not silent. The model still runs on every row
+  of each batch, as before.
+- **Outputs:** every window that is not silent has the same scores and embedding as in
+  version 2. A silent window has no rows. Before, it got Perch's fixed output for
+  silence: 444 labels at 0.1 or more, and one fixed embedding. A recording whose windows
+  are all silent has no scores, embeddings or detections file, and a head run skips it
+  as `input_all_silent`. An embeddings file with silent windows has the header key
+  `robin.silent_windows`, so its bytes differ from version 2.
+- **Old outputs:** version 2 outputs are the same as version 3 outputs for every window
+  that is not silent. Their silent windows hold Perch's output for silence, which can
+  add millions of false detections in a recording that ends in digital silence.
+  Withdraw version 2 runs before an export, and run them again on version 3. This
+  includes the outputs of heads over version 2 embeddings.
+- **Reference check:** `robin-parity-checks` at commit `a65060e`,
+  `results/2026-12-07-perch-silent/`. The audio is the 14 SoundHub clips and 70 copies at
+  44.1 kHz, 32 kHz, two channels, 24-bit, and 3 s, compared with `perch-hoplite` 1.0.2.
+  The check ran on Robin `e370a66` with this change uncommitted (the diff without this
+  file has sha256 `564f3ed1329cfc38a34944a84938e18a42467f183b8e0ae87a4301a0df439ed2`).
+  It passed on the default bounds: 469 full windows judged, 0 failures, a largest score
+  difference of 8e-6, and a lowest cosine of 1.000000. The 21 constant windows of `seg09`
+  and its copies are absent on Robin's side and inside its silent ranges. Every other
+  window equals the version 2 run of 2026-12-03 exactly.
+
 ## model:perch/v1p8 version 2
 
 - **Date:** 2026-12-03

@@ -165,15 +165,21 @@ class PerchModel:
         return logits, embeddings
 
     def _run_batch(self, bounds: Bounds, batch: "np.ndarray") -> Iterator[WindowOutput]:
-        """Score one batch of padded rows, and make one output for each window."""
-        logits, embeddings = self._infer(get_normalised_rows(batch))
+        """Score one batch of padded rows, and make one output for each window.
+
+        The model runs on every row, so the batches are those of a run with no silent
+        window. A constant window is then yielded silent, with no outputs.
+        """
+        constant = get_constant_rows(batch)
+        logits, embeddings = self._infer(get_normalised_rows(batch, constant))
         logits = drop_padded_rows(logits, batch, bounds, "logits", OWNER)
         embeddings = drop_padded_rows(embeddings, batch, bounds, "embeddings", OWNER)
         scores = None
         if logits is not None:
             refuse_unusable_logits(logits, bounds, self._labels, OWNER)
             scores = get_sigmoid(logits)
-        return get_window_outputs(bounds, scores, embeddings)
+        # The rows after the windows are zeros, so they are constant and are not windows.
+        return get_window_outputs(bounds, scores, embeddings, constant[: len(bounds)])
 
     def after_recording(self) -> None:
         """Nothing to do: a recording leaves no files behind, and the model stays loaded."""
@@ -264,17 +270,26 @@ def _read_frames(audio: "sf.SoundFile", first: int, last: int) -> "np.ndarray":
     return audio.read(last - first, dtype="float32", always_2d=True)
 
 
-def get_normalised_rows(batch: "np.ndarray") -> "np.ndarray":
+def get_constant_rows(batch: "np.ndarray") -> "np.ndarray":
+    """Return True for each row whose samples are all equal, and False for the others.
+
+    The check is exact and is made on the raw row, with no amplitude threshold.
+    """
+    rows = np.asarray(batch, dtype=np.float32)
+    return rows.max(axis=1) == rows.min(axis=1)
+
+
+def get_normalised_rows(batch: "np.ndarray", constant: "np.ndarray") -> "np.ndarray":
     """Return each row with its mean subtracted, then scaled to a peak of 0.25, in float32.
 
-    A constant row, whose samples are all equal, becomes all zeros. This is checked on
-    the raw row, because subtracting the mean does not find it: in float32 the mean of a
-    row of 0.1 is 0.10000001, so every sample would become -7.45e-9 and then -0.25. The
-    check is exact, so a quiet row that is not constant is still scaled to a peak of 0.25.
+    A constant row, as `constant` marks it, becomes all zeros. This is checked on the raw
+    row, because subtracting the mean does not find it: in float32 the mean of a row of
+    0.1 is 0.10000001, so every sample would become -7.45e-9 and then -0.25. A quiet row
+    that is not constant is still scaled to a peak of 0.25.
     """
     rows = np.asarray(batch, dtype=np.float32)
     normalised = np.zeros_like(rows)
-    varied = rows.max(axis=1) != rows.min(axis=1)
+    varied = ~constant
     if varied.any():
         centred = rows[varied] - np.mean(rows[varied], axis=1, keepdims=True, dtype=np.float32)
         peaks = np.max(np.abs(centred), axis=1, keepdims=True)
