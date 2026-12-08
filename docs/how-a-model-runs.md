@@ -85,6 +85,15 @@ An adapter can ask for a margin: whole seconds of extra frames on each side of t
 cut at the file's start and end. Perch asks for 1 second, so that it can resample a
 block at once and get the same samples as for the whole recording.
 
+An adapter can also turn on the silence check. Only Perch does. The check reads each
+window's own frames at the file's rate, after the mix-down and before any resampling. A
+window is silent when all its frames are equal, such as digital silence. A last window
+that the file cuts short is padded with zeros, so it is silent only if its frames are
+all 0. The check is made on the file's frames because resampling leaves a small ripple
+on a constant, and carries a ripple from sound into the zeros next to it. A silent
+window still reaches the network, so the batches stay the same. Its outputs are then
+dropped, and it is yielded as silent, with no scores and no embedding.
+
 The adapter also gives the row length and its resources: `batch_size`, `read_threads`,
 `read_ahead_batches`, and `read_block_seconds`. `BatchPipeline` does the rest: it makes
 the batches, pads them, runs the threads, and keeps the windows in order.

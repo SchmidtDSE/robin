@@ -153,6 +153,9 @@ class PerchModel:
             run_batch=self._run_batch,
             log=self._log,
             owner=OWNER,
+            # Perch gives one fixed output for silence, so a silent window gets no scores
+            # and no embedding.
+            check_silence=True,
         )
 
     def _make_rows(self, block: FrameBlock) -> list["np.ndarray"]:
@@ -195,19 +198,17 @@ class PerchModel:
     def _run_batch(self, bounds: Bounds, batch: "np.ndarray") -> Iterator[WindowOutput]:
         """Score one batch of padded rows, and make one output for each window.
 
-        The model runs on every row, so the batches are those of a run with no silent
-        window. A constant window is then yielded silent, with no outputs.
+        The model runs on every row, silent windows included: the window loop replaces
+        their outputs afterwards.
         """
-        constant = get_constant_rows(batch)
-        logits, embeddings = self._infer(get_normalised_rows(batch, constant))
+        logits, embeddings = self._infer(get_normalised_rows(batch, get_constant_rows(batch)))
         logits = drop_padded_rows(logits, batch, bounds, "logits", OWNER)
         embeddings = drop_padded_rows(embeddings, batch, bounds, "embeddings", OWNER)
         scores = None
         if logits is not None:
             refuse_unusable_logits(logits, bounds, self._labels, OWNER)
             scores = get_sigmoid(logits)
-        # The rows after the windows are zeros, so they are constant and are not windows.
-        return get_window_outputs(bounds, scores, embeddings, constant[: len(bounds)])
+        return get_window_outputs(bounds, scores, embeddings)
 
     def after_recording(self) -> None:
         """Nothing to do: a recording leaves no files behind, and the model stays loaded."""
@@ -231,7 +232,9 @@ def _get_first_frame_on_grid(start: float, rate: int, gcd: int) -> int:
 def get_constant_rows(batch: "np.ndarray") -> "np.ndarray":
     """Return True for each row whose samples are all equal, and False for the others.
 
-    The check is exact and is made on the raw row, with no amplitude threshold.
+    The check is exact and is made on the raw row, with no amplitude threshold. It only
+    guards the normalisation: a constant row becomes zeros, not -0.25. It does not find
+    silent windows; the window loop does that, on the file's frames.
     """
     rows = np.asarray(batch, dtype=np.float32)
     return rows.max(axis=1) == rows.min(axis=1)

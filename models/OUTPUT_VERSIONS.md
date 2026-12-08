@@ -59,6 +59,41 @@ models are in the table's order.
 - **Outputs:** none before.
 - **Old outputs:** none before.
 
+## model:perch/v1p8 version 4
+
+- **Date:** 2026-12-07
+- **Commit:** the commit that adds this entry.
+- **Cause:** the adapter and the shared window loop. The silence check now reads each
+  window's own frames at the file's rate, mixed down by the channel mean, before any
+  resampling. Before, it read the row that the model gets, after resampling to 32 kHz.
+  Resampling leaves a small ripple on a constant that is not 0, and carries a ripple
+  from sound into the window of zeros next to it. So in a file that is not at 32 kHz,
+  such windows were not silent, and Perch scored the ripple, scaled to a peak of 0.25.
+  A last window that the file cuts short is silent only if its frames are all 0. The
+  model still runs on every row of each batch, as before.
+- **Outputs:** in a file that is resampled, these windows are now silent, with no
+  scores, no embedding and no detections: a window of a constant that is not 0, and a
+  window of zeros next to sound. Every other window has the same scores and embedding
+  as in version 3. A file at 32 kHz does not change.
+- **Old outputs:** version 3 outputs are the same as version 4 outputs, except in such
+  windows, where version 3 has outputs made from the ripple. No version 3 run has been
+  exported.
+- **Reference check:** `robin-parity-checks` at commit `41d84fe`,
+  `results/2026-12-07-perch-silent-file-rate/`. The audio is the 84 files of the version
+  3 check, and 8 copies of one clip at 48 kHz and 44.1 kHz with zeros to the end, a gap
+  of zeros, a level of 0.1, and one 16-bit step, compared with `perch-hoplite` 1.0.2.
+  The check ran on Robin `4742fa6` with this change uncommitted (the diff without this
+  file has sha256 `a90d464112566b8bc967877f2808149cc4b2f1dd6cd829a54632bb12a75281f9`).
+  It passed on the default bounds: 497 full windows judged, 0 failures, a largest score
+  difference of 8e-6, and a lowest cosine of 1.000000. The 49 windows that are constant
+  at the file's rate are absent on Robin's side and inside its silent ranges. Against a
+  version 3 run of the same 92 files, 22 windows differ, in the 8 new copies. Each is
+  silent in version 4 and constant at the file's rate. Every other window is exactly
+  equal. After review, names, docstrings and the form of two branches changed, and no
+  behavior. The final diff without this file has sha256
+  `65560002cb24690b5fa4c4d664074ff976fa8d993065d78ba6163207a5b1cff3`. Robin on that diff
+  gave exactly the same outputs and silent ranges for all 638 windows of the 92 files.
+
 ## model:perch/v1p8 version 3
 
 - **Date:** 2026-12-07

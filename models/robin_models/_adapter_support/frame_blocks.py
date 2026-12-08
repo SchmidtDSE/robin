@@ -1,5 +1,6 @@
 """The shared reader of the window loop: it decodes a block of windows at the file's rate
-and mixes it down. It also gives each window its first frame and frame count.
+and mixes it down. It also gives each window its first frame and frame count, and finds
+the silent windows.
 
 Importing this module loads NumPy and soundfile, but no ML runtime.
 """
@@ -17,13 +18,15 @@ class WindowSpan:
     """A window's bounds in seconds, and its frames at the file's rate.
 
     `first` is the window's first frame in the file, and `count` is its number of frames.
-    The count is smaller than the window when the file ends first.
+    `cut_short` is True when the file ends before the window does: the count is then
+    smaller than the window, and the window's row ends in zero padding.
     """
 
     start: float
     end: float
     first: int
     count: int
+    cut_short: bool
 
 
 @dataclass(frozen=True)
@@ -52,8 +55,26 @@ def get_window_span(start: float, end: float, rate: int, file_frames: int) -> Wi
     ends can give one frame too many or too few.
     """
     first = round(start * rate)
-    count = min(round((end - start) * rate), file_frames - first)
-    return WindowSpan(start=start, end=end, first=first, count=count)
+    full = round((end - start) * rate)
+    count = min(full, file_frames - first)
+    return WindowSpan(start=start, end=end, first=first, count=count, cut_short=count < full)
+
+
+def is_silent_window(frames: np.ndarray, cut_short: bool) -> bool:
+    """Return True if the window's frames are all equal, with no amplitude threshold.
+
+    `frames` are the window's own frames, mixed down, at the file's rate. A window that
+    is `cut_short` ends in zero padding, so it is silent only if its frames are all 0. A
+    window with no frames is all padding, so it is silent.
+    """
+    if len(frames) == 0:
+        return True
+    if frames.min() != frames.max():
+        return False
+    if cut_short:
+        # The row ends in zero padding, so the frames must be 0 too.
+        return bool(frames[0] == 0)
+    return True
 
 
 def read_frame_block(

@@ -680,3 +680,15 @@ def test_owl_refuses_a_flac_with_no_length_in_its_header(runtime, tmp_path):
 
     assert str(path) in str(raised.value)
     assert runtime.rendered == []
+
+
+def test_a_constant_window_is_not_silent_and_gets_scores(runtime, tmp_path):
+    # OWL's outputs would change with the shared silence check, so it stays off for OWL.
+    model = runtime.adapter.build(owl_context(tmp_path))
+    path = tmp_path / "level.wav"
+    soundfile.write(path, np.full(12 * 1000, 0.1), 1000, subtype="DOUBLE")
+
+    [window] = run(model, path)
+
+    assert not window.silent
+    assert window.scores is not None

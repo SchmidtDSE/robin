@@ -94,6 +94,7 @@ def get_windows(
     make_rows=make_zero_rows,
     run_batch=get_outputs_without_scores,
     log=lambda line: None,
+    check_silence=False,
     **resources,
 ):
     """Run the window loop. `resources` gives the other fields of `WindowResources`."""
@@ -107,6 +108,7 @@ def get_windows(
         run_batch=run_batch,
         log=log,
         owner="model test/1",
+        check_silence=check_silence,
     )
 
 
@@ -225,6 +227,66 @@ def test_a_model_error_is_raised_after_the_windows_of_earlier_batches(tmp_path):
 
     assert starts == [float(n) for n in range(6)]
     assert raised is failure
+    assert not get_loop_threads()
+
+
+def make_frame_rows(block):
+    return [block.get_window_frames(span) for span in block.windows]
+
+
+def get_outputs_with_scores(bounds, batch):
+    return iter(
+        [WindowOutput(start=start, end=end, scores=np.ones(1)) for start, end in bounds]
+    )
+
+
+def write_noise_with_a_constant_second(tmp_path):
+    """Write 4 s of noise whose second 1 holds 0.1 in every frame."""
+    samples = np.random.default_rng(0).uniform(-0.5, 0.5, 4 * RATE).astype(np.float32)
+    samples[RATE : 2 * RATE] = 0.1
+    path = tmp_path / "constant_second.wav"
+    soundfile.write(path, samples, RATE, subtype="FLOAT")
+    return path
+
+
+@pytest.mark.parametrize("check_silence", [True, False])
+def test_a_constant_window_is_silent_only_when_the_check_is_on(tmp_path, check_silence):
+    given = []
+
+    def run_batch(bounds, batch):
+        given.append(batch[: len(bounds)].copy())
+        return get_outputs_with_scores(bounds, batch)
+
+    windows = list(
+        get_windows(
+            write_noise_with_a_constant_second(tmp_path),
+            make_rows=make_frame_rows,
+            run_batch=run_batch,
+            check_silence=check_silence,
+        )
+    )
+
+    assert [window.start for window in windows] == [0.0, 1.0, 2.0, 3.0]
+    assert [window.silent for window in windows] == [False, check_silence, False, False]
+    assert [window.scores is None for window in windows] == [window.silent for window in windows]
+    # The model still gets the silent window's row, unchanged.
+    rows = np.concatenate(given)
+    assert np.array_equal(rows[1], np.full(RATE, 0.1, dtype=np.float32))
+
+
+@pytest.mark.parametrize("problem", ["one_too_few", "out_of_order"])
+def test_outputs_that_do_not_match_the_batch_windows_fail_the_recording(tmp_path, problem):
+    def run_batch(bounds, batch):
+        outputs = list(get_outputs_with_scores(bounds, batch))
+        if bounds[0][0] == 3.0:
+            outputs = outputs[:-1] if problem == "one_too_few" else outputs[::-1]
+        return iter(outputs)
+
+    windows = get_windows(write_seconds(tmp_path, 6), run_batch=run_batch)
+    starts, raised = take_until_raised(windows)
+
+    assert starts == [0.0, 1.0, 2.0]
+    assert isinstance(raised, ValueError)
     assert not get_loop_threads()
 
 

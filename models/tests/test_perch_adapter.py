@@ -842,7 +842,7 @@ def test_the_other_windows_of_a_batch_with_a_silent_one_keep_their_outputs_in_or
 @pytest.mark.parametrize(
     ("tail", "silent"), [(0.0, True), (0.1, False)], ids=["zeros", "constant_0_1"]
 )
-def test_a_padded_last_window_is_silent_only_if_its_row_with_padding_is_constant(
+def test_a_padded_last_window_is_silent_only_if_its_frames_are_constant(
     runtime, tmp_path, tail, silent
 ):
     samples = np.concatenate([noise(WINDOW), np.full(1000, tail, dtype=np.float32)])
@@ -853,6 +853,47 @@ def test_a_padded_last_window_is_silent_only_if_its_row_with_padding_is_constant
     assert not first.silent
     assert last.silent is silent
     assert (last.scores is None) is silent
+
+
+def get_file_rate_case(case: str, rate: int) -> tuple[np.ndarray, list[bool]]:
+    """Return the samples of one case at `rate`, and which of its windows are silent."""
+    window = 5 * rate
+    sound = noise(window)
+    if case == "level_after_sound":
+        return np.concatenate([sound, np.full(window, 0.1, np.float32)]), [False, True]
+    if case == "zeros_after_sound":
+        return np.concatenate([sound, np.zeros(window, np.float32)]), [False, True]
+    if case == "zeros_before_sound":
+        return np.concatenate([np.zeros(window, np.float32), sound]), [True, False]
+    if case == "channels_that_cancel":
+        return np.stack([sound, -sound], axis=1), [True]
+    if case == "short_last_level":
+        # A short last window of 0.1 ends in zero padding, so it is not silent.
+        return np.concatenate([sound, np.full(rate, 0.1, np.float32)]), [False, False]
+    raise ValueError(case)
+
+
+@pytest.mark.parametrize("rate", [48000, 44100])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "level_after_sound",
+        "zeros_after_sound",
+        "zeros_before_sound",
+        "channels_that_cancel",
+        "short_last_level",
+    ],
+)
+def test_silence_is_found_on_the_files_frames_before_resampling(runtime, tmp_path, rate, case):
+    # Resampling leaves a ripple on a constant, and carries a ripple from sound into the
+    # zeros next to it. The check reads the frames at the file's rate, before that.
+    samples, silent = get_file_rate_case(case, rate)
+    model = runtime.adapter.build(perch_context(tmp_path))
+
+    windows = run(model, write_audio(tmp_path / "a.wav", samples, rate))
+
+    assert [window.silent for window in windows] == silent
+    assert [window.scores is None for window in windows] == silent
 
 
 def test_a_quiet_window_that_is_not_constant_is_not_silent(runtime, tmp_path):

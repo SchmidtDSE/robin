@@ -1145,6 +1145,17 @@ def test_run_refuses_an_input_that_is_not_audio_before_reading_anything(
     assert recorder.called == []
 
 
+def test_a_constant_window_is_not_silent_and_gets_scores(runtime, tmp_path):
+    # BirdNET's output version is frozen, so the shared silence check stays off for it.
+    model = runtime.adapter.build(birdnet_context(tmp_path))
+    samples = np.full(WINDOW, 0.1, dtype=np.float32)
+
+    [window] = run(model, write_audio(tmp_path / "a.wav", samples, 48000))
+
+    assert not window.silent
+    assert window.scores is not None
+
+
 def test_a_file_that_cannot_be_read_fails_the_recording(runtime, tmp_path):
     model = runtime.adapter.build(birdnet_context(tmp_path))
     with pytest.raises(soundfile.LibsndfileError):

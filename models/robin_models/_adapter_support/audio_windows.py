@@ -39,6 +39,7 @@ def run_windows(
     run_batch: BatchRunner,
     log: Log,
     owner: str,
+    check_silence: bool = False,
 ) -> Iterator[WindowOutput]:
     """Read and score the recording one batch at a time, yielding each window in order.
 
@@ -52,7 +53,14 @@ def run_windows(
     `run_batch(bounds, batch)` returns the outputs of one batch. Every batch has
     `resources.batch_size` rows: after the last window, the rows are zero. `bounds` holds
     only the real windows, so the adapter keeps only that many rows of the network's
-    outputs.
+    outputs. It must return one output for each window, in order, or the recording fails.
+
+    When `check_silence` is True, the loop reads each window's own frames, at the file's
+    rate and mixed down. If they are all equal, the window is silent (see
+    `frame_blocks.is_silent_window`). The network still gets its row, so the batches stay
+    those of a run with no silence. Then the loop replaces the window's output from
+    `run_batch` with one that has `silent=True`, no scores and no embedding. So
+    `run_batch` must give finite outputs for a constant row.
 
     The batches are read on other threads, ahead of the model: see
     `batch_pipeline.BatchPipeline`. The readers stay at most
@@ -83,6 +91,7 @@ def run_windows(
         make_rows=make_rows,
         run_batch=run_batch,
         owner=owner,
+        check_silence=check_silence,
     )
     yield from pipeline.get_outputs()
     seconds = pipeline.seconds
@@ -128,29 +137,18 @@ def refuse_unusable_logits(
 
 
 def get_window_outputs(
-    bounds: Bounds,
-    scores: np.ndarray | None,
-    embeddings: np.ndarray | None,
-    silent: np.ndarray | None = None,
+    bounds: Bounds, scores: np.ndarray | None, embeddings: np.ndarray | None
 ) -> Iterator[WindowOutput]:
     """Yield one output for each window of a batch, in order.
 
     `scores` is the batch's (windows, labels) array, or None when there are no labels.
     Each window's scores are one row of it, in registry order; the engine copies the
-    row. `embeddings` is None when none were asked for. `silent` marks, for each window,
-    whether its samples were all equal. A silent window is yielded with `silent=True`
-    and no scores or embedding.
+    row. `embeddings` is None when none were asked for.
     """
     score_rows = [None] * len(bounds) if scores is None else list(scores)
     embedding_rows = [None] * len(bounds) if embeddings is None else list(embeddings)
-    silent_rows = [False] * len(bounds) if silent is None else list(silent)
     # The adapters refuse a wrong row count first. strict guards any other caller.
-    for (start, end), row, embedding, is_silent in zip(
-        bounds, score_rows, embedding_rows, silent_rows, strict=True
-    ):
-        if is_silent:
-            yield WindowOutput(start=start, end=end, silent=True)
-            continue
+    for (start, end), row, embedding in zip(bounds, score_rows, embedding_rows, strict=True):
         # Each window gets its own copy, so no two share the batch's memory.
         embedding = None if embedding is None else embedding.copy()
         yield WindowOutput(start=start, end=end, scores=row, embedding=embedding)

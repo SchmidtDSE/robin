@@ -19,14 +19,30 @@ from pydantic import Field, PositiveInt
 from robin_contracts.records import WindowOutput
 
 from robin_models._adapter_support.adapter_setup import Resources
-from robin_models._adapter_support.frame_blocks import FrameBlock, read_frame_block
+from robin_models._adapter_support.frame_blocks import (
+    FrameBlock,
+    is_silent_window,
+    read_frame_block,
+)
 
 Bounds = Sequence[tuple[float, float]]
 # The callbacks that an adapter passes to `audio_windows.run_windows`, which describes them.
 RowMaker = Callable[[FrameBlock], Sequence[np.ndarray]]
 BatchRunner = Callable[[Bounds, np.ndarray], Iterator[WindowOutput]]
-# A batch that a reader has read: its windows' bounds and its padded rows.
-_ReadBatch = tuple[Bounds, np.ndarray]
+
+
+@dataclass(frozen=True)
+class _ReadBatch:
+    """A batch that a reader has read: its windows' bounds and its padded rows.
+
+    `silent` holds one flag for each window. A flag is True when the silence check is on
+    and the window's frames are all equal.
+    """
+
+    bounds: Bounds
+    rows: np.ndarray
+    silent: np.ndarray
+
 
 # A container's CPU limit, as "<quota> <period>" in microseconds, or "max <period>" for no
 # limit. os.cpu_count() counts the host's CPUs, not this limit.
@@ -139,6 +155,7 @@ class BatchPipeline:
         make_rows: RowMaker,
         run_batch: BatchRunner,
         owner: str,
+        check_silence: bool = False,
     ) -> None:
         self._path = path
         self._bounds = bounds
@@ -151,6 +168,7 @@ class BatchPipeline:
         self._make_rows = make_rows
         self._run_batch = run_batch
         self._owner = owner
+        self._check_silence = check_silence
         self.seconds = _Seconds(reads=[0.0] * resources.read_threads)
         self._batch_count = math.ceil(len(bounds) / self._batch_size)
         # Each batch number is taken by one reader, in order.
@@ -247,12 +265,14 @@ class BatchPipeline:
         """Read batch `number` into a padded array of full size, and add the seconds it took
         to the reader at `position`.
 
-        Returns None if the loop stopped first.
+        When the silence check is on, it also sets each window's silence flag, from the
+        window's frames in its block. Returns None if the loop stopped first.
         """
         started = perf_counter()
         first = number * self._batch_size
         batch_bounds = self._bounds[first : first + self._batch_size]
         rows = np.zeros((self._batch_size, self._width), dtype=np.float32)
+        silent = np.zeros(len(batch_bounds), dtype=bool)
         row = 0
         for block_bounds in _get_blocks(batch_bounds, self._block_seconds):
             if self._stop.is_set():
@@ -264,12 +284,15 @@ class BatchPipeline:
                     f"{self._owner} made {len(made)} rows for the {len(block_bounds)} "
                     f"windows of the block at {block_bounds[0][0]} s"
                 )
-            for window in made:
+            for made_row, span in zip(made, block.windows, strict=True):
                 # The rest of the row stays zero, which pads the window at the end.
-                rows[row, : len(window)] = window
+                rows[row, : len(made_row)] = made_row
+                if self._check_silence:
+                    frames = block.get_window_frames(span)
+                    silent[row] = is_silent_window(frames, span.cut_short)
                 row += 1
         self.seconds.reads[position] += perf_counter() - started
-        return batch_bounds, rows
+        return _ReadBatch(bounds=batch_bounds, rows=rows, silent=silent)
 
     def _score_batches(self) -> None:
         """Run the model on each batch in turn, and put its outputs in `_outputs`."""
@@ -316,13 +339,35 @@ class BatchPipeline:
         """Run the model on one batch, and return its outputs as a list.
 
         A list, so an error in making the outputs is raised here, before any window of this
-        batch reaches the caller.
+        batch reaches the caller. The outputs must be one for each window, in order. A
+        silent window then gets an output with `silent=True` in place of the model's: the
+        model still runs on its row, so the batches are those of a run with no silence.
         """
-        bounds, rows = batch
         started = perf_counter()
-        produced = self._run_batch(bounds, rows)
+        produced = self._run_batch(batch.bounds, batch.rows)
         self.seconds.model += perf_counter() - started
-        return list(produced)
+        outputs = list(produced)
+        self._refuse_unmatched_outputs(outputs, batch.bounds)
+        return [
+            WindowOutput(start=output.start, end=output.end, silent=True) if silent else output
+            for output, silent in zip(outputs, batch.silent, strict=True)
+        ]
+
+    def _refuse_unmatched_outputs(
+        self, outputs: list[WindowOutput], bounds: Bounds
+    ) -> None:
+        """Refuse outputs that are not one for each window of the batch, in order."""
+        if len(outputs) != len(bounds):
+            raise ValueError(
+                f"{self._owner} gave {len(outputs)} outputs for the {len(bounds)} windows "
+                f"of the batch at {bounds[0][0]} s"
+            )
+        for output, (start, end) in zip(outputs, bounds, strict=True):
+            if (output.start, output.end) != (start, end):
+                raise ValueError(
+                    f"{self._owner} gave an output for the window at {output.start} s "
+                    f"in place of the window at {start} s"
+                )
 
     def _take_batch_number(self) -> int | None:
         """Take a slot when one is free, then the next batch number.
